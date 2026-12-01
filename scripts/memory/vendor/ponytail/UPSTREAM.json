@@ -1,0 +1,17 @@
+{
+  "repo": "DietrichGebert/ponytail",
+  "tag": "v5.3.3",
+  "version": "5.3.3",
+  "commit": "7801d061243d7b753bad0e0b3c057cd250b11755",
+  "path": "skills/ponytail/SKILL.md",
+  "git_blob": "d64edd32265ba21cbf5270158f04e97d96925f27",
+  "sha256": "9badd22a32e19cb884e46dfa8d3aae82bb81dfa5484105b8b4f0262df823a509",
+  "eol": "lf",
+  "slice": {
+    "start": "## Before you write",
+    "end": "## Levels",
+    "sha256": "e12264f254551d1a32e6411183ea77d408a0f8c72938213b548a267dff3800fc"
+  },
+  "license": "MIT",
+  "license_file": "LICENSE"
+}
