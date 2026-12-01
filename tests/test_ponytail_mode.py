@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""Ponytail mode: vendored pin, state, grammar, renderer and hook shapes (acceptance-contract AC-001..AC-029).
+
+Windows-safe: temp project dirs, no network, no ~/RavenVault, LF-normalised hashing, and
+subprocesses run without PYTHONUTF8 / PYTHONIOENCODING so cp1252 stdout is the tested case.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+MEM = ROOT / "scripts" / "memory"
+MODE_PY = MEM / "ponytail_mode.py"
+HOOK_RUN = ROOT / "scripts" / "ops" / "hook-run.py"
+VENDOR = MEM / "vendor" / "ponytail"
+SKILL_BLOB = "d64edd32265ba21cbf5270158f04e97d96925f27"
+SLICE_SHA256 = "e12264f254551d1a32e6411183ea77d408a0f8c72938213b548a267dff3800fc"
+# sha256 of "\n\0".join(RAVEN_TEXTS). Changing any Raven-owned string needs a PROMPT_VERSION bump.
+RAVEN_TEXT_PINS = {1: "0d2e20d32d01809a79481c1aed03c953d4b86518e30fba4b6131a18deff967d6"}
+UPSTREAM_INVARIANTS = (  # check-rule-copies.js:44-56 in ponytail v5.3.3
+    "in this codebase", "grep every caller", "never about the change itself",
+    "shortcut: <the limit>, <when to upgrade>", "correct on edge cases",
+    "Lazy code without its check is unfinished", "validation at trust boundaries",
+    "prevents data loss", "security", "accessibility",
+)
+SLASH_COMMAND = re.compile(r"(?:^|[\s`'\"(])/ponytail", re.I)  # not ".../ponytail-rules.md"
+NEVER_INJECTED = (
+    "stop ponytail", "normal mode", "End your reply", "argument-hint", "license: MIT",
+    "Use on any coding task", "Active for the whole session", "settings.json", "http", "Proactively",
+)
+EVENTS = ("SessionStart", "UserPromptSubmit", "SubagentStart")
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pm = _load("ponytail_mode", MODE_PY)
+render = pm.render
+
+
+def _lf(path: Path) -> bytes:
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def _git_blob(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _slice() -> str:
+    text = _lf(VENDOR / "SKILL.md").decode("ascii")
+    return text[text.index("## Before you write"):text.index("## Levels")].strip()
+
+
+class _Project(unittest.TestCase):
+    """A temp project root; env points CLAUDE_PROJECT_DIR and CLAUDE_CONFIG_DIR into it."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "proj"
+        self.root.mkdir()
+        self.cfg = Path(tmp.name) / "claude-config"
+        env = mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.root),
+                                           "CLAUDE_CONFIG_DIR": str(self.cfg)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    @property
+    def state(self) -> Path:
+        return self.root / ".raven" / "ponytail.json"
+
+    @property
+    def rules(self) -> Path:
+        return self.root / ".raven" / "state" / "ponytail-rules.md"
+
+    def set_mode(self, mode: str) -> None:
+        self.assertTrue(pm.save_mode(self.root, mode))
+
+    def hook(self, event: str, **fields) -> dict | None:
+        return pm.hook_output(self.root, {"hook_event_name": event, **fields})
+
+    def cli(self, *args: str, stdin: bytes = b"", script: Path = MODE_PY, **env: str):
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "CLAUDE_PLUGIN_ROOT")}
+        base.update(CLAUDE_PROJECT_DIR=str(self.root), CLAUDE_CONFIG_DIR=str(self.cfg), **env)
+        return subprocess.run([sys.executable, str(script), *args], input=stdin, cwd=str(self.root),
+                              env=base, capture_output=True, timeout=30)
+
+
+class TestVendor(unittest.TestCase):
+    def test_blob_pin(self):  # AC-001
+        data = _lf(VENDOR / "SKILL.md")
+        pin = json.loads((VENDOR / "UPSTREAM.json").read_text(encoding="utf-8"))
+        self.assertEqual(_git_blob(data), SKILL_BLOB)
+        self.assertEqual(pin["git_blob"], SKILL_BLOB)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), pin["sha256"])
+        self.assertTrue(data.startswith(b"---\nname: ponytail\n"), "not a real file (symlink stub?)")
+
+    def test_license_present(self):  # AC-002
+        text = (VENDOR / "LICENSE").read_text(encoding="utf-8")
+        for phrase in ("MIT License", "Copyright (c) 2026 DietrichGebert", "Permission is hereby granted"):
+            self.assertIn(phrase, text)
+
+    def test_upstream_json_fields(self):  # AC-003
+        pin = json.loads((VENDOR / "UPSTREAM.json").read_text(encoding="utf-8"))
+        self.assertEqual(pin["repo"], "DietrichGebert/ponytail")
+        self.assertEqual((pin["tag"], pin["version"], pin["license"]), ("v5.3.3", "5.3.3", "MIT"))
+        self.assertEqual(pin["path"], "skills/ponytail/SKILL.md")
+        self.assertRegex(pin["commit"], r"^7801d06[0-9a-f]{33}$")
+        self.assertRegex(pin["sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(pin["slice"], {"start": "## Before you write", "end": "## Levels",
+                                        "sha256": SLICE_SHA256})
+
+    def test_not_a_skill(self):  # AC-004: never under skills/, so it cannot auto-load
+        self.assertFalse(list((ROOT / "skills").glob("ponytail*")))
+        self.assertFalse(list((ROOT / "core" / "skills").glob("ponytail*")))
+        self.assertNotIn("skills", VENDOR.relative_to(ROOT).parts)
+
+    def test_gitignore_line(self):  # AC-005
+        lines = [ln.strip() for ln in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()]
+        self.assertIn(".raven/ponytail.json", lines)
+        self.assertIn(".raven/state/", lines)  # covers .raven/state/ponytail-rules.md
+
+
+class TestState(_Project):
+    def test_load_defaults_off(self):  # AC-006
+        self.assertEqual(pm.load_mode(self.root), "off")  # no .raven at all
+        self.state.parent.mkdir()
+        self.assertEqual(pm.load_mode(self.root), "off")  # no file
+        bad = [b"", b"{", b"null", b"[]", b"3", b'"lite"', b'"review"', b'{"mode":3}', b'{"mode":"on"}',
+               b'{"mode":"review"}', b'{"mode":"LITE"}', b'{"mode":["full"]}', b'{"level":"full"}',
+               b'\xef\xbb\xbf{"mode":"lite"}', b'{"mode":"lite\xe9"}', b'{"mode":"full","x":"' + b"a" * 5000 + b'"}']
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                self.state.write_bytes(raw)
+                self.assertEqual(pm.load_mode(self.root), "off")
+        self.state.write_bytes(b'{"mode": "ultra"}')
+        self.assertEqual(pm.load_mode(self.root), "ultra")
+        self.state.unlink()
+        self.state.mkdir()  # a directory where the file should be
+        self.assertEqual(pm.load_mode(self.root), "off")
+
+    def test_save_atomic_and_failure(self):  # AC-007
+        for mode in ("lite", "full", "ultra", "off"):
+            with mock.patch.object(pm.os, "replace", side_effect=os.replace) as spy:
+                self.assertTrue(pm.save_mode(self.root, mode))
+            src, dst = (Path(p) for p in spy.call_args.args)
+            self.assertEqual((src.parent, dst), (self.state.parent, self.state))
+            self.assertEqual(json.loads(self.state.read_text(encoding="utf-8")), {"mode": mode})
+            self.assertEqual(pm.load_mode(self.root), mode)
+        for bad in ("turbo", "on", "", "LITE"):
+            with self.assertRaises(ValueError):
+                pm.save_mode(self.root, bad)
+        self.set_mode("lite")
+        before = self.state.read_bytes()
+        with mock.patch.object(pm.os, "replace", side_effect=PermissionError("locked")), \
+                mock.patch.object(pm.time, "sleep"), self.assertLogs("raven.ponytail", "WARNING"):
+            self.assertFalse(pm.save_mode(self.root, "ultra"))
+            mode, msg, note = pm.apply_prompt(self.root, "ponytail ultra")
+        self.assertEqual((mode, note), ("lite", ""))
+        self.assertEqual(msg, "Ponytail: could not save .raven/ponytail.json, so nothing changed (still lite).")
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.state.parent.iterdir()), ["ponytail.json"])  # no temp left
+
+    def test_root_resolution(self):  # AC-012
+        self.assertEqual(pm.project_root(), self.root)
+        other = self.root / "elsewhere"
+        for value in (None, ""):
+            with mock.patch.dict(os.environ), mock.patch.object(pm.os, "getcwd", return_value=str(other)):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                if value is not None:
+                    os.environ["CLAUDE_PROJECT_DIR"] = value
+                self.assertEqual(pm.project_root(), other)
+        sub = self.root / "sub"
+        sub.mkdir()
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        ran = subprocess.run([sys.executable, str(MODE_PY), "--prompt", "ponytail lite"], cwd=str(sub),
+                             env=env, capture_output=True, timeout=30)
+        self.assertEqual(ran.returncode, 0)
+        self.assertEqual(pm.load_mode(sub), "lite")
+        self.assertEqual(pm.load_mode(self.root), "off")
+
+
+class TestGrammar(_Project):
+    COMMANDS = {
+        "ponytail on": "full", "ponytail off": "off", "ponytail lite": "lite", "ponytail full": "full",
+        "ponytail ultra": "ultra", "PONYTAIL ULTRA": "ultra", "Ponytail Lite": "lite", "PONYTAIL OFF": "off",
+        "  ponytail   ultra!\n": "ultra", "ponytail lite.": "lite", "ponytail off!": "off",
+        "\tponytail\tfull\t": "full", "ponytail off\r\n": "off", "/ponytail off": "off",
+        "/ponytail lite": "lite", "/ponytail ultra": "ultra", "/PONYTAIL FULL": "full", "/ponytail on": "full",
+        "stop ponytail": "off", "Stop Ponytail.": "off", "STOP  PONYTAIL!": "off",
+    }
+    SKEPTIC_PROBES = (  # Round 1 probe B2: an Educate-style parser flipped all 8
+        "should I turn ponytail on?", "don't turn ponytail off", "what does ponytail ultra do?",
+        "move the ponytail on the character sprite so it swings", "cut the ponytail off the avatar mesh",
+        "ponytail on or off? which is better", "the user said 'ponytail off' in the ticket",
+        "Here is some context about the avatar rig. " * 11 + "ponytail full",
+    )
+    NOT_COMMANDS = SKEPTIC_PROBES + (
+        "is ponytail on?", "ponytail on?", "turn ponytail off and fix login", "ponytail off and go ahead",
+        "fix bug\nponytail off", "ponytail\noff", "ponytail\nfix the bug", "ponytails on", "ponytail medium",
+        "ponytail on off", "ponytail status", "/ponytail review", "/ponytail band", "/ponytail default off",
+        "/ponytail-review", "ponytail band", "ponytail default", "/stop ponytail", "normal mode", "Lucky",
+        "educate off", "`ponytail off`", "> ponytail off", '"ponytail off"', "'ponytail off'",
+        "‘ponytail off’", "<pasted_content>ponytail off</pasted_content>", "```\nponytail off\n```",
+        "ponytail off", " ponytail off", "PONYTAİL off",
+        "pony​tail off", "ｐｏｎｙｔａｉｌ off", "", "   ",
+    )
+
+    def test_commands_table(self):  # AC-008
+        educate = self.root / ".raven" / "educate.json"
+        educate.parent.mkdir()
+        educate.write_bytes(b'{\n  "mode": "guided"\n}\n')
+        for text, mode in self.COMMANDS.items():
+            with self.subTest(text=text):
+                self.assertEqual(pm.parse_command(text), ("set", mode))
+                start = "lite" if mode == "off" else "off"
+                self.set_mode(start)
+                self.assertEqual(pm.apply_prompt(self.root, text), (mode, render.CONFIRM[mode], render.toggle_note(mode)))
+                self.assertEqual(pm.load_mode(self.root), mode)
+        self.assertEqual(educate.read_bytes(), b'{\n  "mode": "guided"\n}\n')  # Educate untouched
+
+    def test_bare_reports_only(self):  # AC-009
+        for text in ("ponytail", "/ponytail", "Ponytail.", "  PONYTAIL \n"):
+            self.assertEqual(pm.parse_command(text), ("report", ""))
+        self.assertEqual(pm.apply_prompt(self.root, "ponytail"),
+                         ("off", "Ponytail is off for this project. Change: ponytail on|off|lite|full|ultra", ""))
+        self.assertFalse((self.root / ".raven").exists(), "bare ponytail must not write")
+        self.set_mode("full")
+        before = self.state.stat().st_mtime_ns, self.state.read_bytes()
+        mode, msg, note = pm.apply_prompt(self.root, "/ponytail")
+        self.assertEqual((mode, note), ("full", ""))
+        self.assertTrue(msg.startswith("Ponytail is full for this project."))
+        self.assertEqual((self.state.stat().st_mtime_ns, self.state.read_bytes()), before)
+
+    def test_first_line_hint(self):  # AC-010
+        cases = {"ponytail lite\nfix the login bug": "lite", "ponytail on\r\nand then refactor": "full",
+                 "stop ponytail\nplease": "off", "/ponytail ultra\n\nbuild the export": "ultra",
+                 "    ponytail off\n    more pasted code": "off"}
+        for text, mode in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(pm.parse_command(text), ("hint", mode))
+                got, msg, note = pm.apply_prompt(self.root, text)
+                self.assertEqual((got, note), ("off", ""))
+                self.assertEqual(msg, f"Ponytail: nothing changed (still off). To switch, send `ponytail {mode}` "
+                                      "as its own message.")
+                self.assertNotIn("\n", msg)
+                self.assertEqual(pm.parse_command(msg[msg.index("`") + 1:msg.rindex("`")]), ("set", mode))
+        self.assertFalse((self.root / ".raven").exists(), "a first-line command must not write")
+
+    def test_non_commands_table(self):  # AC-011
+        self.set_mode("lite")
+        before = self.state.read_bytes()
+        for text in self.NOT_COMMANDS + (None, 3, ["ponytail off"]):
+            with self.subTest(text=str(text)[:50]):
+                self.assertIsNone(pm.parse_command(text))
+                self.assertEqual(pm.apply_prompt(self.root, text), ("lite", "", ""))
+        out = self.hook("UserPromptSubmit", prompt="fix the bug", cwd=str(self.root / "ponytail off"),
+                        transcript_path="ponytail off.jsonl")  # Skeptic I14: only `prompt` is read
+        self.assertNotIn("systemMessage", out)
+        self.assertEqual(self.state.read_bytes(), before)
+
+
+class TestRender(unittest.TestCase):
+    def test_block_parts(self):  # AC-013
+        body = _slice()
+        for level in render.LEVELS:
+            for variant, tag in (("main", ""), ("subagent", " subagent")):
+                with self.subTest(level=level, variant=variant):
+                    block = pm.render_block(level, variant)
+                    self.assertTrue(block.startswith(
+                        f"[RAVEN PONYTAIL v{render.PROMPT_VERSION}{tag} | level={level} | rules: ponytail 5.3.3, MIT]\n"))
+                    self.assertEqual(block.count(body), 1)
+                    head, _, rest = block.partition("\n\n" + body + "\n\n")
+                    self.assertIn("the best code is the code never written", head)
+                    self.assertTrue(rest.startswith("## Levels\n\n| Level | Behavior |\n|-------|----------|\n"))
+                    self.assertTrue(rest.splitlines()[-1].startswith(f"| **{level}** | "))
+                    for other in set(render.LEVELS) - {level}:
+                        self.assertNotIn(f"| **{other}** |", block)
+                    for phrase in UPSTREAM_INVARIANTS:
+                        self.assertIn(phrase, block)
+                    self.assertLessEqual(len(block), 3700 if variant == "main" else 3100)
+            self.assertLessEqual(len(pm.turn_line(level)), 240)
+        self.assertIn("Raven wins", pm.render_block("full"))
+        # upstream filter port (#571): only quoted, mode-labelled examples are level-specific
+        self.assertTrue(render._keep_line("- Full: an ordinary rule bullet", "lite"))
+        self.assertFalse(render._keep_line('- full: "worked example"', "lite"))
+        self.assertTrue(render._keep_line('- lite: "worked example"', "lite"))
+
+    def test_hash_pins(self):  # AC-014
+        self.assertEqual(hashlib.sha256(_slice().encode("ascii")).hexdigest(), SLICE_SHA256)
+        joined = "\n\0".join(render.RAVEN_TEXTS).encode("ascii")
+        self.assertEqual(hashlib.sha256(joined).hexdigest(), RAVEN_TEXT_PINS.get(render.PROMPT_VERSION),
+                         "Raven-owned Ponytail text changed: bump PROMPT_VERSION and re-pin")
+        with tempfile.TemporaryDirectory() as td:
+            vendor = Path(td) / "ponytail"
+            shutil.copytree(VENDOR, vendor)
+            skill = vendor / "SKILL.md"
+            skill.write_bytes(_lf(VENDOR / "SKILL.md").replace(b"\n", b"\r\n"))  # CRLF checkout
+            expected = render.render_block("full")
+            with mock.patch.object(render, "VENDOR", vendor):
+                self.assertEqual(render.render_block("full"), expected)
+                skill.write_bytes(_lf(VENDOR / "SKILL.md").replace(b"Never cut", b"Maybe cut"))
+                with self.assertLogs("raven.ponytail", "WARNING") as logs:
+                    self.assertEqual(render.render_block("full"), "")
+                self.assertIn("integrity", logs.output[0])
+                skill.unlink()
+                with self.assertLogs("raven.ponytail", "WARNING"):
+                    self.assertEqual(render.render_block("lite", "subagent"), "")
+
+    def test_excluded_lines(self):  # AC-015
+        injected = [render.toggle_note("full"), render.toggle_note("off"), render.BOOT_POINTER]
+        for level in render.LEVELS:
+            injected += [pm.render_block(level), pm.render_block(level, "subagent"), pm.turn_line(level)]
+        for text in injected:
+            for banned in NEVER_INJECTED:
+                self.assertNotIn(banned.lower(), text.lower())
+            self.assertIsNone(SLASH_COMMAND.search(text))
+            self.assertNotIn("\n---\n", "\n" + text)  # no frontmatter
+        self.assertNotIn("Switch level", pm.render_block("ultra"))
+
+    def test_ascii_only(self):  # AC-016
+        for text in render.RAVEN_TEXTS + tuple(pm.render_block(lv, v) for lv in render.LEVELS
+                                               for v in ("main", "subagent")):
+            text.encode("ascii")
+        self.assertLessEqual(len(render.BOOT_POINTER), 200)
+        self.assertNotIn("\n", render.BOOT_POINTER)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pm.save_mode(root, "ultra")
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": td}), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(
+                        {"hook_event_name": "UserPromptSubmit", "prompt": "fix the café menu — \U0001f600"}))):
+                out = pm.run(["--hook"], root)
+            out.encode("ascii")
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], pm.turn_line("ultra"))
+
+    def test_off_empty(self):  # AC-017
+        for mode in ("off", "", "on", "LITE", "review", None):
+            self.assertEqual(pm.render_block(mode), "")
+            self.assertEqual(pm.render_block(mode, "subagent"), "")
+            self.assertEqual(pm.turn_line(mode), "")
+
+
+class TestHook(_Project):
+    def test_toggle_turn_shape(self):  # AC-019
+        out = self.hook("UserPromptSubmit", prompt="ponytail lite")
+        self.assertEqual(set(out), {"systemMessage", "hookSpecificOutput"})
+        self.assertEqual(out["systemMessage"], render.CONFIRM["lite"])
+        spec = out["hookSpecificOutput"]
+        self.assertEqual(spec["hookEventName"], "UserPromptSubmit")
+        self.assertEqual(spec["additionalContext"], "\n\n".join(
+            (render.toggle_note("lite"), pm.render_block("lite"), pm.turn_line("lite"))))
+        self.assertIn("this message contains no task", spec["additionalContext"])
+        self.assertEqual(pm.load_mode(self.root), "lite")
+        self.assertEqual(self.rules.read_text(encoding="utf-8"), pm.render_block("lite") + "\n")
+
+        out = self.hook("UserPromptSubmit", prompt="ponytail off")
+        self.assertEqual(out, {"systemMessage": render.CONFIRM["off"], "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": render.TOGGLE_OFF}})
+        self.assertFalse(self.rules.exists(), "off must delete the rendered rules file")
+
+        ran = self.cli("--hook", stdin=json.dumps({"hook_event_name": "UserPromptSubmit",
+                                                   "prompt": "ponytail ultra"}).encode())
+        self.assertEqual(ran.returncode, 0)
+        self.assertEqual(ran.stdout.count(b"\n"), 1)
+        self.assertEqual(json.loads(ran.stdout)["systemMessage"], render.CONFIRM["ultra"])
+        self.assertTrue(self.rules.is_file())
+        ran = self.cli("--prompt", "stop ponytail")  # hook-less hosts: one confirmation, rules file gone
+        self.assertEqual(ran.stdout.decode("ascii").splitlines(), [render.CONFIRM["off"]])
+        self.assertFalse(self.rules.exists())
+
+    def test_on_turn_and_session_start(self):  # AC-020
+        self.set_mode("full")
+        self.assertEqual(self.hook("UserPromptSubmit", prompt="fix the login bug"), {"hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit", "additionalContext": pm.turn_line("full")}})
+        self.assertTrue(pm.turn_line("full").startswith("PONYTAIL=full: "))
+        self.rules.unlink()
+        for source in ("startup", "resume", "compact"):
+            self.assertEqual(self.hook("SessionStart", source=source), {"hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": pm.render_block("full") + "\n\n" + pm.turn_line("full")}})
+        self.assertEqual(self.rules.read_text(encoding="utf-8"), pm.render_block("full") + "\n")
+        ran = self.cli("--prompt", "fix the login bug")
+        self.assertEqual(ran.stdout.decode("ascii").strip(), pm.turn_line("full"))
+        ran = self.cli("--prompt", "ponytail lite")
+        self.assertEqual(ran.stdout.decode("ascii").splitlines(), [render.CONFIRM["lite"], pm.turn_line("lite")])
+        self.assertEqual(self.cli("--status").stdout.decode("ascii").strip(), pm.turn_line("lite"))
+        self.assertEqual(self.cli("--rules").stdout.decode("ascii").replace("\r\n", "\n"),
+                         pm.render_block("lite") + "\n")
+
+    def test_off_silent_and_fail_open(self):  # AC-021
+        runs = [self.cli("--hook", stdin=json.dumps({"hook_event_name": ev, "prompt": "fix bug"}).encode())
+                for ev in EVENTS]
+        runs += [self.cli("--prompt", "fix bug"), self.cli("--status"), self.cli("--rules")]
+        runs += [self.cli("--hook", stdin=raw) for raw in (
+            b"", b"not json", b"[]", b"\xff\xfe", b'{"hook_event_name":"UserPromptSubmit"}',
+            b'{"hook_event_name":"UserPromptSubmit","prompt":3}', b'{"hook_event_name":"Stop","prompt":"ponytail on"}')]
+        for ran in runs:
+            self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (0, b"", b""))
+        self.assertFalse((self.root / ".raven").exists(), "off must create nothing")
+        self.assertEqual(self.cli().returncode, 0)
+        self.set_mode("full")
+        for boom in ("load_mode", "hook_output"):
+            buf = io.StringIO()
+            with mock.patch.object(pm, boom, side_effect=RuntimeError("boom")), \
+                    mock.patch.object(sys, "stdin", io.StringIO('{"hook_event_name":"SessionStart"}')), \
+                    mock.patch.object(sys, "stdout", buf), self.assertLogs("raven.ponytail", "ERROR"):
+                self.assertEqual(pm.main(["--hook"]), 0)
+            self.assertEqual(buf.getvalue(), "")
+        hook_run = _load("hook_run_for_ponytail", HOOK_RUN)
+        self.assertNotIn("ponytail_mode.py", hook_run.FAIL_CLOSED_SCRIPTS)
+
+    def test_plugin_warning(self):  # AC-022
+        flag = self.cfg / ".ponytail-active"
+        flag.parent.mkdir()
+        flag.write_bytes(b"full")
+        self.assertIsNone(self.hook("SessionStart"), "off stays silent even with the plugin")
+        self.set_mode("ultra")
+        out = self.hook("SessionStart")
+        self.assertEqual(out["systemMessage"], render.PLUGIN_NOTE)
+        for level in render.LEVELS:
+            self.assertNotIn(level, out["systemMessage"].lower())
+        self.assertTrue(out["hookSpecificOutput"]["additionalContext"].startswith(pm.render_block("ultra")))
+        self.assertEqual(flag.read_bytes(), b"full")  # plugin state never touched
+        home = self.root / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude" / ".ponytail-active").write_bytes(b"")
+        with mock.patch.dict(os.environ), mock.patch.object(pm.Path, "home", return_value=home):
+            os.environ.pop("CLAUDE_CONFIG_DIR")
+            self.assertEqual(self.hook("SessionStart")["systemMessage"], render.PLUGIN_NOTE)
+
+    def test_cp1252_through_hook_run(self):  # AC-023
+        payload = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "ponytail ultra"}).encode()
+        ran = self.cli(str(MODE_PY), "--hook", stdin=payload, script=HOOK_RUN, PYTHONIOENCODING="cp1252")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        out = json.loads(ran.stdout)
+        self.assertEqual(out["systemMessage"], render.CONFIRM["ultra"])
+        self.assertIn(pm.render_block("ultra"), out["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(pm.load_mode(self.root), "ultra")
+
+    def test_subagent_start_shape(self):  # AC-029
+        self.assertIsNone(self.hook("SubagentStart"))
+        self.set_mode("lite")
+        out = self.hook("SubagentStart", agent_type="general-purpose", prompt="ponytail off")
+        self.assertEqual(out, {"hookSpecificOutput": {
+            "hookEventName": "SubagentStart", "additionalContext": pm.render_block("lite", "subagent")}})
+        self.assertTrue(out["hookSpecificOutput"]["additionalContext"].startswith("[RAVEN PONYTAIL v1 subagent"))
+        self.assertEqual(pm.load_mode(self.root), "lite")
+        self.assertFalse(self.rules.exists(), "SubagentStart only reads state")
+        ran = self.cli("--hook", stdin=b'{"hook_event_name":"SubagentStart"}')
+        self.assertEqual(json.loads(ran.stdout)["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+
+
+@unittest.skip("raven-first wiring lands in commit 4")
+class TestRavenFirst(unittest.TestCase):
+    def test_order_and_exit_code(self):  # AC-025
+        pass
+
+    def test_rules_file_lifecycle(self):  # AC-026
+        pass
+
+    def test_off_output_unchanged(self):  # AC-027
+        pass
+
+
+@unittest.skip("BOOT_POINTER goes into the 9 boot files in commit 4")
+class TestBootPointer(unittest.TestCase):
+    def test_parity(self):  # AC-028
+        pass
+
+
+if __name__ == "__main__":
+    unittest.main()
