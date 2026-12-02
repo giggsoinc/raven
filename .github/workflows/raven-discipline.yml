@@ -69,3 +69,15 @@ jobs:
           python-version: "3.12"
       - name: Version consistency (raven-core/VERSION vs every current-version claim)
         run: python3 scripts/ops/check-version-consistency.py
+
+  raven-ponytail-mode-check:
+    name: raven-ponytail-mode-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Ponytail mode tests (tests.test_ponytail_mode by module name, not discover)
+        run: python3 -m unittest tests.test_ponytail_mode -v

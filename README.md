@@ -339,7 +339,7 @@ A marketplace install copies the repo, so the repo must be self-contained. These
 5. **Versions agree.** `raven-core/VERSION` is canonical. `python3 scripts/ops/check-version-consistency.py` checks the manifests against it.
 6. **Validate before you push:** `claude plugin validate .`
 7. **No stale references.** Every relative link in a Markdown or HTML file, and every `scripts/...` path named in a doc, hook config, workflow or build script, must resolve. When a script moves (for example into `scripts/ops/`), grep for its old path.
-8. **CI must run for real.** The five `Raven Discipline` jobs resolve the repo root as `Path(__file__).resolve().parents[2]` from `scripts/ops/`. One level too shallow makes a check scan nothing and pass. A skill-manifest check that says `0 skills registered` is that bug.
+8. **CI must run for real.** The five `Raven Discipline` script checks resolve the repo root as `Path(__file__).resolve().parents[2]` from `scripts/ops/`. One level too shallow makes a check scan nothing and pass. A skill-manifest check that says `0 skills registered` is that bug.
 
 A one-line check for rules 1–3 against a fresh clone:
 
@@ -353,7 +353,7 @@ git clone --no-hardlinks . /tmp/raven-check && cd /tmp/raven-check && find . -xt
 
 1. Write the change. Add a newest-first entry to [VERSIONLOG.md](VERSIONLOG.md).
 2. Bump `raven-core/VERSION`, then the version in `.claude-plugin/marketplace.json` (twice), `.claude-plugin/plugin.json`, `plugin/.claude-plugin/plugin.json`, `plugin/plugin.json`, `plugin/settings.json`, `.claude/settings.json`, `core/hooks/settings.json`, `.raven/manifest.json`, `scripts/dashboard/core.py`, `plugin/make-plugin.sh`, both `CLAUDE.md` files and `plugin/HOSTS.md`. Append the version to `plugin/scripts/releases.json`.
-3. Run the five CI checks (`check-engine-drift.py`, `check-docs-vs-reality.py`, `export-hook-configs.py --check`, `build-skill-manifest.py --check`, `check-version-consistency.py`, all under `scripts/ops/`) and `python3 -m unittest discover tests`.
+3. Run the five CI checks (`check-engine-drift.py`, `check-docs-vs-reality.py`, `export-hook-configs.py --check`, `build-skill-manifest.py --check`, `check-version-consistency.py`, all under `scripts/ops/`), the CI Ponytail test job (`python3 -m unittest tests.test_ponytail_mode`) and `python3 -m unittest discover tests`.
 4. Run `claude plugin validate .` and the fresh-clone symlink check above.
 5. Build the zip from a **clean checkout** so it cannot pick up uncommitted skills: clone the repo, run `bash plugin/make-plugin.sh` there, copy the zip into `plugin/`.
 6. Commit and push to `main`.
