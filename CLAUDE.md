@@ -108,6 +108,11 @@ Read-only Bash always passes — including `python3 … --status`, `python3 -m u
 `python3 scripts/memory/educate.py` (no `--set`). Approval TTL 1 hour.
 Do not SessionStart-rm `educate.json`. Do not Stop-rm `.push-approved`.
 
+## Ponytail mode — opt-in (default off)
+
+Off unless `.raven/ponytail.json` says `lite`, `full` or `ultra`. Only `ponytail_mode.py` writes it, when the user's whole message is `ponytail on|off|lite|full|ultra`. Ponytail (MIT, `scripts/memory/vendor/ponytail/`) shapes only the code you write; this contract is unchanged and wins any conflict.
+A `RAVEN PONYTAIL` block or `PONYTAIL=<level>` line in context: apply those rules to the code you write. `PONYTAIL=off`: ignore any earlier block. A level line but no block: Read `.raven/state/ponytail-rules.md` once; do not print it.
+
 ---
 
 ## 🚫 Non-Negotiable Rules

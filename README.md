@@ -119,6 +119,7 @@ This is also where **Andie-Jr** earns its keep: once the manifest is in place, a
 - **Local guards** — secret scan + CVE check (CVSS >7 blocks) at every commit; optional edit gate (`raven-skill-gate`, shadow/soft/hard modes); style and architecture checks
 - **Cost-aware model routing** — prompts classified to the cheapest adequate tier; secret-laden context forced to a local model
 - **Educate (default guided)** — `.raven/educate.json` (missing = guided). Claude PreToolUse **denies** writes until `go ahead`. Other IDEs: same loop from the boot file (`educate=`). Off: `educate off` or `Lucky` (persists; SessionStart does not wipe the file). Read-only research always passes.
+- **Ponytail mode (opt-in, default off)** — send `ponytail on` (or `lite` / `full` / `ultra` / `off`) as a whole message and the agent writes the smallest complete change, reusing what exists. Saved per project in `.raven/ponytail.json`. Code shape only: routing, Andie, Educate and guards are unchanged. Rules from [Ponytail](https://github.com/DietrichGebert/ponytail) v5.3.3 (MIT). See [Ponytail mode](#ponytail-mode-opt-in).
 - **Audit + memory** — JSONL audit logs; **human** notes in `~/RavenVault` (Obsidian + dashboard); **agent** start is **not** the vault. First load is `scripts/memory/ide-boot.py` (`load=1` → Read `.raven/memory/CARD.md` only).
 
 ## Agent memory and IDE hosts
@@ -144,6 +145,38 @@ Agents do **not** inject `~/RavenVault` or `knowledge-graph.json` at boot. `vaul
 | unknown | none of the above | `AGENTS.md` + card still if `load=1` |
 
 Claude `SessionStart` runs `session-start.py` only (**no** `vault-load`). Codex/Grok/Cursor have no Claude hooks — they rely on `AGENTS.md` + the router. Dashboard for humans: `~/RavenVault/dashboard.html`. Details: [docs/RAVENVAULT-GRAPH-AND-MEMORY.md](docs/RAVENVAULT-GRAPH-AND-MEMORY.md). Later-removal candidates (shims, old digest, vault KG on the dashboard): [docs/DEPRECATIONS.md](docs/DEPRECATIONS.md) — **do not delete in this version**.
+
+## Ponytail mode (opt-in)
+
+Off by default, per project. When it is on, the agent writes code the [Ponytail](https://github.com/DietrichGebert/ponytail) way: the smallest change that fully solves the task, reuse before new code, the project's conventions kept, one small test for new logic, and no cuts to validation, error handling or security. It changes only the shape of the code the agent writes. Raven's router, Andie, Educate, the guards and Lucky are unchanged, and Raven wins any conflict.
+
+| You send, as the whole message | What happens |
+|---|---|
+| `ponytail full` or `ponytail on` | Raven aims for the smallest complete change, reusing what exists |
+| `ponytail lite` | Raven builds what you ask and names a smaller option |
+| `ponytail ultra` | Raven also pushes back on parts the need does not justify, then still builds what you ask |
+| `ponytail off` or `stop ponytail` | Off again: Raven stops sending the rules |
+| `ponytail` | Reports the current level and changes nothing |
+
+- The level is saved in `.raven/ponytail.json` and stays until you change it. Case does not matter, and `/ponytail <level\|off>` works too. Any other message that mentions Ponytail changes nothing.
+- Raven's setup does not add Ponytail's files to an app repo's `.gitignore`. Add `.raven/ponytail.json` and `.raven/state/` yourself, unless you want the level shared through git.
+- A command on the first line of a longer message does not switch anything. Raven prints a one-line hint to send it on its own.
+- Only Ponytail's core rules are included: the rules section of its `SKILL.md` and the active level's row. Its review, audit, debt and band commands are not.
+
+How it reaches each host while it is on:
+
+- **Claude Code** — hooks. `SessionStart` injects the rules block and a `PONYTAIL=<level>` line, each `UserPromptSubmit` adds the line, and the turn that switches the mode shows a one-line confirmation.
+- **Claude Code subagents** — `SubagentStart` gives each subagent the rules block too.
+- **Codex, Cursor, Grok, Windsurf, AntiGravity, Gemini, Replit** — `raven-first.py --prompt` and `--session-start` run `ponytail_mode.py` after the router and print the `PONYTAIL=<level>` line (plus the confirmation on a switch). The rules are kept in `.raven/state/ponytail-rules.md`, which `ponytail off` deletes. A one-line pointer in the 9 non-Claude boot files tells the agent to Read that file once when no rules block is in context.
+- **Ponytail plugin also installed** — when Raven's Ponytail is on and the plugin's `~/.claude/.ponytail-active` file exists, Claude Code shows one line at session start: `Note: Ponytail plugin also installed; its switch lasts one session: /ponytail off`. Raven still injects its own block.
+
+**Attribution.** The rules are [Ponytail](https://github.com/DietrichGebert/ponytail) v5.3.3 by DietrichGebert, MIT licensed. They are vendored unchanged in `scripts/memory/vendor/ponytail/` (`SKILL.md`, `LICENSE`, and `UPSTREAM.json` with the pinned commit and sha256). If `SKILL.md` does not match its pin, no rules are injected.
+
+**Existing app repos need a refresh.** `host-ensure.py` copies a `scripts/` subfolder into an app repo only when that subfolder (or its marker file) is missing, and `raven-setup` stops at "already configured". So an app repo set up before this change keeps its old `scripts/memory/` and `scripts/ops/`. There is no refresh command for this yet. Copy these from the updated Raven folder (the plugin folder or a clone) into the app repo:
+
+- `scripts/memory/ponytail_mode.py`, `scripts/memory/ponytail_render.py` and the `scripts/memory/vendor/ponytail/` folder.
+- For the hosts without hooks, also `scripts/ops/raven-first.py`.
+- If the app repo runs Raven's Claude hooks from its own `.claude/settings.json`, add the `ponytail_mode.py --hook` entries from the updated `core/hooks/settings.json`. The plugin's hooks need only the plugin update, because `hook-run.py` looks for the script under `CLAUDE_PLUGIN_ROOT` first.
 
 ## When to Use Raven — Use Case Table
 
@@ -368,6 +401,23 @@ routing secret-laden context to a free local model. Full breakdown, including
 where Raven saves tokens: [docs/TOKENOMICS.md](docs/TOKENOMICS.md) ·
 diagrams: [business view](docs/AUDIT/Agent_token_architecture_business.html) ·
 [technical view](docs/AUDIT/Agent_token_architecture_tech.html).
+
+**Ponytail mode (opt-in).** Measured from the real `ponytail_mode.py` output (`--hook`, `--prompt`, `--status`) in a temp project. Chars are exact; tokens are approx., chars/4. A range covers lite, full and ultra.
+
+| Ponytail item | Frequency | Chars | Tokens (approx., chars/4) |
+|---|---|---|---|
+| Ponytail hooks, and Ponytail's part of `raven-first.py`, while off | every message while off | 0 | **0** |
+| Boot-file pointer sentence (9 non-Claude boot files) | every session on those hosts, on or off | 148 | ~37 |
+| `CLAUDE.md` Ponytail section | every Claude session, on or off | 577 | ~144 |
+| Rules block + `PONYTAIL=` line at `SessionStart` (Claude) | once per session, while on | 3,814–3,884 | ~954–971 |
+| `PONYTAIL=<level>` line (Claude `UserPromptSubmit`; `raven-first.py --prompt` / `--session-start`) | per message, while on | 217–218 | ~54 |
+| Switch turn: note + rules block + line (Claude) | once per switch to a level | 3,956–4,027 | ~989–1,007 |
+| Switch turn to off: note (Claude) | once | 177 | ~44 |
+| Switch turn (hosts without hooks): confirmation + line from `raven-first.py --prompt` | once per switch to a level | 419–458 | ~105–114 |
+| `SubagentStart` rules block | per subagent, while on | 2,934–3,003 | ~734–751 |
+| `.raven/state/ponytail-rules.md`, Read once (hosts without hooks) | once per session, while on | 3,596–3,665 | ~899–916 |
+
+On a switch, Claude Code also shows you the one-line confirmation (87–239 chars).
 
 ---
 
