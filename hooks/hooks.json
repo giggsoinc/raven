@@ -33,6 +33,11 @@
             "type": "command",
             "timeout": 5,
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/ops/hook-run.py\" scripts/guards/push-approve.py"
+          },
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/ops/hook-run.py\" scripts/memory/ponytail_mode.py --hook"
           }
         ]
       }
@@ -96,6 +101,12 @@
             "timeout": 5,
             "async": false,
             "command": "rm -f \"${CLAUDE_PROJECT_DIR:-.}/.raven/.push-mode\" \"${CLAUDE_PROJECT_DIR:-.}/.raven/.push-approved\" \"${CLAUDE_PROJECT_DIR:-.}/.raven/.push-notice-shown\""
+          },
+          {
+            "type": "command",
+            "timeout": 5,
+            "async": false,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/ops/hook-run.py\" scripts/memory/ponytail_mode.py --hook"
           }
         ]
       }

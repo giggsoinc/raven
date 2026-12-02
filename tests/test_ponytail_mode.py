@@ -6,6 +6,7 @@ subprocesses run without PYTHONUTF8 / PYTHONIOENCODING so cp1252 stdout is the t
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
 import io
@@ -466,6 +467,97 @@ class TestHook(_Project):
         self.assertFalse(self.rules.exists(), "SubagentStart only reads state")
         ran = self.cli("--hook", stdin=b'{"hook_event_name":"SubagentStart"}')
         self.assertEqual(json.loads(ran.stdout)["hookSpecificOutput"]["hookEventName"], "SubagentStart")
+
+
+HOOK_CMD = 'python3 "{root}/scripts/ops/hook-run.py" scripts/memory/ponytail_mode.py --hook'
+CONFIGS = {  # the hand-edited canonical file + the 3 that export-hook-configs.py generates from it
+    ".claude/settings.json": "${CLAUDE_PROJECT_DIR:-.}", "plugin/settings.json": "${CLAUDE_PROJECT_DIR:-.}",
+    "core/hooks/settings.json": "${CLAUDE_PROJECT_DIR:-.}", "hooks/hooks.json": "${CLAUDE_PLUGIN_ROOT}",
+}
+WIRED_EVENTS = {"SessionStart", "UserPromptSubmit"}  # SubagentStart is US-006
+APP_FILES = ("scripts/ops/hook-run.py", "scripts/memory/ponytail_mode.py", "scripts/memory/ponytail_render.py")
+
+
+def _ponytail_entries(config: Path) -> dict:
+    """event -> [(group matcher, hook entry)] for every hook entry that runs ponytail_mode.py."""
+    found: dict = {}
+    for event, groups in json.loads(config.read_text(encoding="utf-8"))["hooks"].items():
+        for group in groups:
+            for entry in group.get("hooks", []):
+                if "ponytail_mode.py" in entry.get("command", ""):
+                    found.setdefault(event, []).append((group.get("matcher"), entry))
+    return found
+
+
+def _git_bash() -> str | None:
+    """The shell Claude Code runs hooks with. On Windows that is Git Bash, never WSL's System32 bash."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    candidates = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH") or ""]
+    git = shutil.which("git")
+    if git:
+        candidates += [str(up / "bin" / "bash.exe") for up in list(Path(git).resolve().parents)[:3]]
+    return next((c for c in candidates if c and Path(c).is_file()), None)
+
+
+class TestWiring(unittest.TestCase):
+    def test_configs_wire_session_start_and_prompt(self):  # AC-018
+        for rel, root_var in CONFIGS.items():
+            with self.subTest(config=rel):
+                found = _ponytail_entries(ROOT / rel)
+                self.assertEqual(set(found), WIRED_EVENTS)
+                self.assertNotIn("SubagentStart", found)
+                for event, entries in found.items():
+                    self.assertEqual(len(entries), 1, f"{event}: ponytail wired more than once")
+                    matcher, entry = entries[0]
+                    self.assertEqual(matcher, "*")  # SessionStart re-fires after compaction
+                    self.assertEqual(entry["command"], HOOK_CMD.format(root=root_var))
+                    self.assertEqual(entry["timeout"], 5)
+                    self.assertIs(entry.get("async", False), False)
+
+    def test_wired_command_through_bash(self):  # AC-018 + AC-021 end to end, as Claude Code runs it
+        bash = _git_bash()
+        if not bash:
+            self.skipTest("no Git Bash / bash on this machine")
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "CLAUDE_PLUGIN_ROOT")}
+        probe = [bash, "-c", 'python3 -c "import sys"']  # stdin=DEVNULL: never hand bash the runner's stdin
+        if subprocess.run(probe, env=base, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode:
+            self.skipTest("python3 is not runnable from bash on this machine")
+        with tempfile.TemporaryDirectory() as td:
+            app, plug = Path(td) / "app", Path(td) / "plugin-user"
+            for rel in APP_FILES:  # an app repo: host-ensure copied scripts/ in
+                (app / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / rel, app / rel)
+            shutil.copytree(VENDOR, app / "scripts" / "memory" / "vendor" / "ponytail")
+            plug.mkdir()  # a plugin install: scripts come from CLAUDE_PLUGIN_ROOT, state from the project
+            cases = ((".claude/settings.json", app, {}), ("hooks/hooks.json", plug, {"CLAUDE_PLUGIN_ROOT": str(ROOT)}))
+            for rel, proj, extra in cases:
+                command = _ponytail_entries(ROOT / rel)["UserPromptSubmit"][0][1]["command"]
+                env = dict(base, CLAUDE_PROJECT_DIR=str(proj), CLAUDE_CONFIG_DIR=str(Path(td) / "cfg"), **extra)
+                turn = functools.partial(self._bash_turn, bash, command, proj, env)
+                with self.subTest(config=rel):
+                    self.assertIsNone(turn("fix the login bug"))
+                    self.assertFalse((proj / ".raven").exists(), "off must create nothing")
+                    out = turn("ponytail lite")
+                    self.assertEqual(set(out), {"systemMessage", "hookSpecificOutput"})
+                    self.assertEqual(out["systemMessage"], render.CONFIRM["lite"])
+                    self.assertEqual(set(out["hookSpecificOutput"]), {"hookEventName", "additionalContext"})
+                    self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+                    self.assertIn(pm.render_block("lite"), out["hookSpecificOutput"]["additionalContext"])
+                    self.assertEqual(pm.load_mode(proj), "lite")
+                    self.assertEqual(turn("fix the login bug"), {"hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit", "additionalContext": pm.turn_line("lite")}})
+                    self.assertEqual(turn("ponytail off")["systemMessage"], render.CONFIRM["off"])
+                    self.assertIsNone(turn("fix the login bug"))
+
+    def _bash_turn(self, bash: str, command: str, proj: Path, env: dict, prompt: str) -> dict | None:
+        """Run one wired hook command via bash -c with a UserPromptSubmit payload; None = empty stdout."""
+        payload = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": prompt, "cwd": str(proj)}).encode()
+        ran = subprocess.run([bash, "-c", command], input=payload, cwd=str(proj), env=env,
+                             capture_output=True, timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return json.loads(ran.stdout) if ran.stdout.strip() else None
 
 
 @unittest.skip("raven-first wiring lands in commit 4")
