@@ -474,7 +474,7 @@ CONFIGS = {  # the hand-edited canonical file + the 3 that export-hook-configs.p
     ".claude/settings.json": "${CLAUDE_PROJECT_DIR:-.}", "plugin/settings.json": "${CLAUDE_PROJECT_DIR:-.}",
     "core/hooks/settings.json": "${CLAUDE_PROJECT_DIR:-.}", "hooks/hooks.json": "${CLAUDE_PLUGIN_ROOT}",
 }
-WIRED_EVENTS = {"SessionStart", "UserPromptSubmit"}  # SubagentStart is US-006
+WIRED_EVENTS = {"SessionStart", "UserPromptSubmit", "SubagentStart"}
 APP_FILES = ("scripts/ops/hook-run.py", "scripts/memory/ponytail_mode.py", "scripts/memory/ponytail_render.py")
 
 
@@ -500,39 +500,30 @@ def _git_bash() -> str | None:
     return next((c for c in candidates if c and Path(c).is_file()), None)
 
 
+def _snapshot(path: Path) -> dict:
+    """Every file under `path` -> (bytes, mtime_ns), so any create, rewrite or delete shows up."""
+    return {p.relative_to(path).as_posix(): (p.read_bytes(), p.stat().st_mtime_ns)
+            for p in sorted(path.rglob("*")) if p.is_file()}
+
+
 class TestWiring(unittest.TestCase):
-    def test_configs_wire_session_start_and_prompt(self):  # AC-018
+    def test_configs_wire_each_event_once(self):  # AC-018 + AC-030
         for rel, root_var in CONFIGS.items():
             with self.subTest(config=rel):
                 found = _ponytail_entries(ROOT / rel)
                 self.assertEqual(set(found), WIRED_EVENTS)
-                self.assertNotIn("SubagentStart", found)
                 for event, entries in found.items():
                     self.assertEqual(len(entries), 1, f"{event}: ponytail wired more than once")
                     matcher, entry = entries[0]
-                    self.assertEqual(matcher, "*")  # SessionStart re-fires after compaction
+                    self.assertEqual(matcher, "*")  # SessionStart re-fires after compaction; every subagent type
                     self.assertEqual(entry["command"], HOOK_CMD.format(root=root_var))
                     self.assertEqual(entry["timeout"], 5)
                     self.assertIs(entry.get("async", False), False)
 
     def test_wired_command_through_bash(self):  # AC-018 + AC-021 end to end, as Claude Code runs it
-        bash = _git_bash()
-        if not bash:
-            self.skipTest("no Git Bash / bash on this machine")
-        base = {k: v for k, v in os.environ.items()
-                if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "CLAUDE_PLUGIN_ROOT")}
-        probe = [bash, "-c", 'python3 -c "import sys"']  # stdin=DEVNULL: never hand bash the runner's stdin
-        if subprocess.run(probe, env=base, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode:
-            self.skipTest("python3 is not runnable from bash on this machine")
+        bash, base = self._bash_env()
         with tempfile.TemporaryDirectory() as td:
-            app, plug = Path(td) / "app", Path(td) / "plugin-user"
-            for rel in APP_FILES:  # an app repo: host-ensure copied scripts/ in
-                (app / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ROOT / rel, app / rel)
-            shutil.copytree(VENDOR, app / "scripts" / "memory" / "vendor" / "ponytail")
-            plug.mkdir()  # a plugin install: scripts come from CLAUDE_PLUGIN_ROOT, state from the project
-            cases = ((".claude/settings.json", app, {}), ("hooks/hooks.json", plug, {"CLAUDE_PLUGIN_ROOT": str(ROOT)}))
-            for rel, proj, extra in cases:
+            for rel, proj, extra in self._installs(td):
                 command = _ponytail_entries(ROOT / rel)["UserPromptSubmit"][0][1]["command"]
                 env = dict(base, CLAUDE_PROJECT_DIR=str(proj), CLAUDE_CONFIG_DIR=str(Path(td) / "cfg"), **extra)
                 turn = functools.partial(self._bash_turn, bash, command, proj, env)
@@ -551,10 +542,59 @@ class TestWiring(unittest.TestCase):
                     self.assertEqual(turn("ponytail off")["systemMessage"], render.CONFIRM["off"])
                     self.assertIsNone(turn("fix the login bug"))
 
+    def test_wired_subagent_start_through_bash(self):  # AC-029 end to end: on = subagent block, off = silent
+        bash, base = self._bash_env()
+        with tempfile.TemporaryDirectory() as td:
+            for rel, proj, extra in self._installs(td):
+                command = _ponytail_entries(ROOT / rel)["SubagentStart"][0][1]["command"]
+                env = dict(base, CLAUDE_PROJECT_DIR=str(proj), CLAUDE_CONFIG_DIR=str(Path(td) / "cfg"), **extra)
+                payload = {"hook_event_name": "SubagentStart", "agent_id": "a1", "agent_type": "general-purpose",
+                           "prompt": "ponytail off", "cwd": str(proj)}  # a subagent's task never toggles
+                start = functools.partial(self._bash_hook, bash, command, proj, env, payload)
+                with self.subTest(config=rel):
+                    self.assertIsNone(start())
+                    self.assertFalse((proj / ".raven").exists(), "off must create nothing")
+                    on = {"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                                 "additionalContext": pm.render_block("lite", "subagent")}}
+                    for mode, want in (("lite", on), ("off", None)):
+                        self.assertTrue(pm.save_mode(proj, mode))
+                        before = _snapshot(proj / ".raven")
+                        self.assertEqual(start(), want)
+                        self.assertEqual(_snapshot(proj / ".raven"), before, "SubagentStart only reads state")
+                        self.assertEqual(pm.load_mode(proj), mode)
+                    self.assertFalse((proj / pm.RULES_FILE).exists(), "SubagentStart never writes the rules file")
+
+    def _bash_env(self) -> tuple[str, dict]:
+        """Git Bash and a clean env (no UTF-8 overrides, no plugin root), or skip the test."""
+        bash = _git_bash()
+        if not bash:
+            self.skipTest("no Git Bash / bash on this machine")
+        base = {k: v for k, v in os.environ.items()
+                if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "CLAUDE_PLUGIN_ROOT")}
+        probe = [bash, "-c", 'python3 -c "import sys"']  # stdin=DEVNULL: never hand bash the runner's stdin
+        if subprocess.run(probe, env=base, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode:
+            self.skipTest("python3 is not runnable from bash on this machine")
+        return bash, base
+
+    @staticmethod
+    def _installs(td: str) -> tuple:
+        """(config, project dir, extra env) for an app repo and for a plugin install, both under `td`."""
+        app, plug = Path(td) / "app", Path(td) / "plugin-user"
+        for rel in APP_FILES:  # an app repo: host-ensure copied scripts/ in
+            (app / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, app / rel)
+        shutil.copytree(VENDOR, app / "scripts" / "memory" / "vendor" / "ponytail")
+        plug.mkdir()  # a plugin install: scripts come from CLAUDE_PLUGIN_ROOT, state from the project
+        return ((".claude/settings.json", app, {}), ("hooks/hooks.json", plug, {"CLAUDE_PLUGIN_ROOT": str(ROOT)}))
+
     def _bash_turn(self, bash: str, command: str, proj: Path, env: dict, prompt: str) -> dict | None:
         """Run one wired hook command via bash -c with a UserPromptSubmit payload; None = empty stdout."""
-        payload = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": prompt, "cwd": str(proj)}).encode()
-        ran = subprocess.run([bash, "-c", command], input=payload, cwd=str(proj), env=env,
+        payload = {"hook_event_name": "UserPromptSubmit", "prompt": prompt, "cwd": str(proj)}
+        return self._bash_hook(bash, command, proj, env, payload)
+
+    def _bash_hook(self, bash: str, command: str, proj: Path, env: dict, payload: dict) -> dict | None:
+        """Run one wired hook command via bash -c with `payload` on stdin; None = empty stdout. Must exit 0."""
+        ran = subprocess.run([bash, "-c", command], input=json.dumps(payload).encode(), cwd=str(proj), env=env,
                              capture_output=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         return json.loads(ran.stdout) if ran.stdout.strip() else None

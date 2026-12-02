@@ -251,6 +251,7 @@ Every Python hook runs through `scripts/ops/hook-run.py`. If a hook script is mi
 |---|---|---|
 | `SessionStart` | all | `session-start.py`, `ide-boot.py --session-start`, `model-router.py --session-start`, `run_costs.py --session-start`; clears stale `.raven/.push-*` markers; `ponytail_mode.py --hook` (opt-in Ponytail; silent when off) |
 | `UserPromptSubmit` | all | `memory-card-hook.py` → `triage-router.py` → `architect-router.py` → `model-router.py --hook` → `cve-prompt-guard.py` → `push-approve.py` → `ponytail_mode.py --hook` (opt-in Ponytail; silent when off) |
+| `SubagentStart` | all | `ponytail_mode.py --hook` (opt-in Ponytail; silent when off; read-only) |
 | `PreToolUse` | `Write\|Edit\|MultiEdit\|NotebookEdit\|Bash` | `route-gate.py`, `push-gate.py` (the Educate gate) |
 | `PreToolUse` | `Skill` | `raven-skill-gate.py` |
 | `PostToolUse` | `Write\|Edit\|MultiEdit` | `db-guard.py`, `secret-scan.py --changed-files-only` |
