@@ -11,6 +11,7 @@
 
 **0. BEFORE any answer or tool — every user turn. No exemptions.**
 - Run `python3 scripts/ops/raven-first.py --prompt "<their full message>"` first. Fallback: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ops/raven-first.py" --prompt "<their full message>"`. That write fills dashboard **Logs**. Skipping it leaves Logs empty for this IDE.
+- If raven-first prints PONYTAIL=lite|full|ultra and no RAVEN PONYTAIL block is in context, Read .raven/state/ponytail-rules.md once; do not print it.
 - Do **not** lead with `bash scripts/raven-python.sh` as the only path — Codex in a public app repo often has no wrapper until raven-first copies the engine from the plugin root.
 - There is **no** “direct path” that skips this. Not git log, git status, “what shipped”, smoke tests, or “I didn’t need the router.” Claude PreToolUse **denies** other tools without `.raven/.route-stamp`. Codex/Cursor/AntiGravity/Grok have no that hook — **empty dashboard Logs = you skipped**. That is the proof, not a design exemption.
 - **Line 1** = printed `🔀 Router · …`

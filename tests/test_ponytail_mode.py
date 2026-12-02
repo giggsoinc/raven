@@ -560,22 +560,121 @@ class TestWiring(unittest.TestCase):
         return json.loads(ran.stdout) if ran.stdout.strip() else None
 
 
-@unittest.skip("raven-first wiring lands in commit 4")
+RAVEN_FIRST = ROOT / "scripts" / "ops" / "raven-first.py"
+# The real raven-first main() with _ensure stubbed: host-ensure never runs (it prompts and writes secrets), and
+# no raven-python.sh is needed, so _run uses sys.executable (a bare "bash" on Windows can be WSL's).
+LAUNCH = ("import importlib.util, sys\n"
+          "spec = importlib.util.spec_from_file_location('raven_first', sys.argv[1])\n"
+          "rf = importlib.util.module_from_spec(spec)\n"
+          "spec.loader.exec_module(rf)\n"
+          "rf._ensure = lambda engine, target: None\n"
+          "sys.exit(rf.main(sys.argv[2:]))\n")
+ROUTER_LINE = "\U0001f500 Router \u00b7 stub"
+ROUTER_STUB = ("import os, sys\n"  # prints a toast line as UTF-8 bytes, exits with the code the test chose
+               "sys.stdout.buffer.write('\\U0001f500 Router \\u00b7 stub\\n'.encode('utf-8'))\n"
+               "sys.stdout.flush()\n"
+               "sys.exit(int(os.environ['PONYTAIL_TEST_ROUTER_RC']))\n")
+BOOT_FILES = ("AGENTS.md", "AGENTS.override.md", ".agents/agents.md", ".cursor/rules/raven-router.mdc",
+              ".windsurf/rules/ide-boot.md", ".vscode/raven-router.md", ".github/copilot-instructions.md",
+              "GEMINI.md", "replit.md")
+
+
 class TestRavenFirst(unittest.TestCase):
+    """raven-first in a temp app repo: a stub router, the real Ponytail files, and no jev-key, ask-class or
+    memory-card-hook (raven-first carries on when those are missing, so nothing can prompt or write)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.cfg = Path(tmp.name) / "app", Path(tmp.name) / "cfg"
+        router = self.root / "scripts" / "routing" / "model-router.py"
+        router.parent.mkdir(parents=True)
+        router.write_text(ROUTER_STUB, encoding="ascii")
+        mem = self.root / "scripts" / "memory"
+        shutil.copytree(VENDOR, mem / "vendor" / "ponytail")
+        for name in ("ponytail_mode.py", "ponytail_render.py"):
+            shutil.copyfile(MEM / name, mem / name)
+        self.mode_py, self.rules = mem / "ponytail_mode.py", self.root / ".raven" / "state" / "ponytail-rules.md"
+
+    def run_first(self, *args: str, rc: int = 0) -> subprocess.CompletedProcess:
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PYTHONUTF8", "PYTHONIOENCODING", "CLAUDE_PLUGIN_ROOT", "RAVEN_PLUGIN_ROOT")}
+        env.update(CLAUDE_PROJECT_DIR=str(self.root), CLAUDE_CONFIG_DIR=str(self.cfg),
+                   PONYTAIL_TEST_ROUTER_RC=str(rc))
+        ran = subprocess.run([sys.executable, "-c", LAUNCH, str(RAVEN_FIRST), *args], cwd=str(self.root),
+                             env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertNotIn(b"Traceback", ran.stderr, ran.stderr)
+        return ran
+
+    def first(self, *args: str, rc: int = 0) -> tuple[int, list[str]]:
+        """(exit code, stdout lines) of one raven-first call."""
+        ran = self.run_first(*args, rc=rc)
+        return ran.returncode, ran.stdout.decode("utf-8").splitlines()
+
     def test_order_and_exit_code(self):  # AC-025
-        pass
+        line = pm.turn_line("lite")
+        self.assertTrue(pm.save_mode(self.root, "lite"))
+        for rc in (0, 3):
+            with self.subTest(router_rc=rc):
+                self.assertEqual(self.first("--prompt", "fix the login bug", rc=rc), (rc, [ROUTER_LINE, line]))
+                self.assertEqual(self.first("--session-start", rc=rc), (rc, [ROUTER_LINE, line]))
+        self.mode_py.write_text("import sys\nprint('ponytail failed')\nsys.exit(9)\n", encoding="ascii")
+        self.assertEqual(self.first("--prompt", "fix the login bug"), (0, [ROUTER_LINE, "ponytail failed"]))
+        self.mode_py.unlink()  # an app repo that host-ensure has not refreshed yet
+        for rc in (0, 3):
+            with self.subTest(router_rc=rc, ponytail="missing"):
+                self.assertEqual(self.first("--prompt", "ponytail off", rc=rc), (rc, [ROUTER_LINE]))
+                self.assertEqual(self.first("--session-start", rc=rc), (rc, [ROUTER_LINE]))
 
     def test_rules_file_lifecycle(self):  # AC-026
-        pass
+        line = pm.turn_line("lite")
+        self.assertEqual(self.first("--prompt", "ponytail lite"), (0, [ROUTER_LINE, render.CONFIRM["lite"], line]))
+        self.assertEqual(self.rules.read_text(encoding="utf-8"), pm.render_block("lite") + "\n")
+        self.assertEqual(self.first("--prompt", "fix the login bug"), (0, [ROUTER_LINE, line]))
+        self.rules.unlink()  # the file the boot pointer names comes back with the next PONYTAIL= line
+        self.assertEqual(self.first("--session-start"), (0, [ROUTER_LINE, line]))
+        self.assertEqual(self.rules.read_text(encoding="utf-8"), pm.render_block("lite") + "\n")
+        self.assertEqual(self.first("--prompt", "ponytail off"), (0, [ROUTER_LINE, render.CONFIRM["off"]]))
+        self.assertFalse(self.rules.exists())
+        self.assertEqual(self.first("--prompt", "fix the login bug"), (0, [ROUTER_LINE]))
+        self.assertEqual(self.first("--session-start"), (0, [ROUTER_LINE]))
+        self.assertFalse(self.rules.exists())
 
     def test_off_output_unchanged(self):  # AC-027
-        pass
+        calls = (("--prompt", "fix the login bug"), ("--prompt", "explain ponytail mode"), ("--prompt", ""),
+                 ("--session-start",))
+        source = self.mode_py.read_bytes()
+        self.mode_py.unlink()
+        absent = [self.run_first(*call) for call in calls]  # raven-first without Ponytail in the target
+        self.assertEqual({ran.stdout.decode("utf-8").strip() for ran in absent}, {ROUTER_LINE})
+        self.mode_py.write_bytes(source)
+        for state in ("never set", "off"):
+            if state == "off":
+                self.assertFalse((self.root / ".raven").exists(), "off must create nothing")
+                self.assertTrue(pm.save_mode(self.root, "off"))
+            for call, before in zip(calls, absent):
+                with self.subTest(state=state, call=call):
+                    ran = self.run_first(*call)
+                    self.assertEqual((ran.returncode, ran.stdout, ran.stderr),
+                                     (before.returncode, before.stdout, before.stderr))
+        self.assertFalse(self.rules.exists())
 
 
-@unittest.skip("BOOT_POINTER goes into the 9 boot files in commit 4")
 class TestBootPointer(unittest.TestCase):
     def test_parity(self):  # AC-028
-        pass
+        pointer = render.BOOT_POINTER
+        self.assertTrue(pointer.isascii())
+        self.assertLessEqual(len(pointer), 200)
+        self.assertNotIn("\n", pointer)
+        self.assertIn(pm.RULES_FILE.as_posix(), pointer)  # names the file ponytail_mode keeps in sync
+        for rel in BOOT_FILES:
+            with self.subTest(file=rel):
+                data = (ROOT / rel).read_bytes()
+                self.assertEqual(data.count(pointer.encode("ascii")), 1)
+                lines = data.decode("utf-8").splitlines()
+                i = next(n for n, text in enumerate(lines) if pointer in text)
+                self.assertEqual(lines[i].strip().removeprefix("- "), pointer)  # its own line, nothing added
+                self.assertIn("raven-first.py\" --prompt", lines[i - 1])  # right after the --prompt fallback
 
 
 if __name__ == "__main__":

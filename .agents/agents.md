@@ -16,6 +16,7 @@
    python3 scripts/ops/raven-first.py --prompt "<full user message>"
    ```
    Fallback: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ops/raven-first.py" --prompt "<full user message>"`
+   If raven-first prints PONYTAIL=lite|full|ultra and no RAVEN PONYTAIL block is in context, Read .raven/state/ponytail-rules.md once; do not print it.
 2. Print the script stdout **first**, unedited:
    - Line 1 `🔀 Router · host=antigravity · …`
    - Line 2 `💰 total-cost= last_turn= est=`

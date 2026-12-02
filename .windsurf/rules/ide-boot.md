@@ -8,6 +8,7 @@
 3. `python3 scripts/ops/raven-first.py --session-start` — print banner (rules + educate + expected tiers)
 4. Every later turn before any reply: `python3 scripts/ops/raven-first.py --prompt "<message>"`
    Fallback: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ops/raven-first.py" --prompt "<message>"`
+   If raven-first prints PONYTAIL=lite|full|ultra and no RAVEN PONYTAIL block is in context, Read .raven/state/ponytail-rules.md once; do not print it.
 
 Do **not** lead with `bash scripts/raven-python.sh` as the only path.
 
