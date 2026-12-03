@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""skill-search.py (/raven-search) refuses to install Ponytail as a normal skill.
+"""skill-search.py (/raven-search) refuses to install any Ponytail skill as a normal skill.
 
 Raven's Ponytail mode bundles Ponytail and keeps it out of the skill folders, so a
-skills.sh install must not put it back there. No network: the install is checked
-to stop before any fetch.
+skills.sh install must not put it, or its companion skills, back there. No network:
+the install is checked to stop before any fetch.
 """
 from __future__ import annotations
 
@@ -38,29 +38,34 @@ class TestBlocksPonytail(unittest.TestCase):
     @unittest.skipUnless(UPSTREAM.exists(), "runs once Ponytail mode (scripts/memory/vendor/ponytail) is merged")
     def test_pin_matches_vendor(self):
         pin = json.loads(UPSTREAM.read_text(encoding="utf-8"))
-        self.assertEqual(self.ss.PONYTAIL[0], pin["repo"].lower())
+        self.assertEqual(self.ss.PONYTAIL_REPO, pin["repo"].lower())
 
     def test_refs(self):
         for ref in ("DietrichGebert/ponytail", "dietrichgebert/ponytail/ponytail",
-                    "dietrichgebert/ponytail@ponytail", " DietrichGebert/Ponytail@Ponytail "):
+                    "dietrichgebert/ponytail@ponytail", " DietrichGebert/Ponytail@Ponytail ",
+                    "dietrichgebert/ponytail@ponytail-review", "dietrichgebert/ponytail/ponytail-audit",
+                    "dietrichgebert/ponytail@ponytail-debt", "dietrichgebert/ponytail@ponytail-gain",
+                    "DietrichGebert/ponytail/ponytail-help"):
             with self.subTest(ref=ref):
-                self.assertTrue(self.ss.is_bundled_ponytail(ref))
-        for ref in ("dietrichgebert/ponytail@ponytail-review", "anthropics/skills/pdf",
-                    "someone/ponytail", "dietrichgebert/other"):
+                self.assertTrue(self.ss.is_ponytail_skill(ref))
+        for ref in ("anthropics/skills/pdf", "someone/ponytail", "someone/ponytail@ponytail-review",
+                    "dietrichgebert/other", "dietrichgebert/ponytail-fork"):
             with self.subTest(ref=ref):
-                self.assertFalse(self.ss.is_bundled_ponytail(ref))
+                self.assertFalse(self.ss.is_ponytail_skill(ref))
 
     def test_install_blocked_before_any_fetch(self):
-        argv = ["skill-search.py", "--install", "DietrichGebert/ponytail"]
-        with mock.patch.object(self.ss, "gh_fetch", side_effect=AssertionError("fetched")), \
-                mock.patch.object(sys, "argv", argv), \
-                mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
-                self.assertRaises(SystemExit) as ended:
-            self.ss.main()
-        self.assertEqual(ended.exception.code, 1)
-        self.assertIn("BLOCKED", out.getvalue())
-        self.assertIn("ponytail on", out.getvalue())
-        self.assertTrue(out.getvalue().isascii())  # prints on a cp1252 console
+        for ref in ("DietrichGebert/ponytail", "dietrichgebert/ponytail@ponytail-review"):
+            argv = ["skill-search.py", "--install", ref]
+            with self.subTest(ref=ref), \
+                    mock.patch.object(self.ss, "gh_fetch", side_effect=AssertionError("fetched")), \
+                    mock.patch.object(sys, "argv", argv), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                    self.assertRaises(SystemExit) as ended:
+                self.ss.main()
+            self.assertEqual(ended.exception.code, 1)
+            self.assertIn("BLOCKED", out.getvalue())
+            self.assertIn("ponytail on", out.getvalue())
+            self.assertTrue(out.getvalue().isascii())  # prints on a cp1252 console
 
 
 if __name__ == "__main__":
