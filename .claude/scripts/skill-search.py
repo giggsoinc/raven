@@ -8,6 +8,15 @@ import argparse, json, sys, os, subprocess, shutil, urllib.request, urllib.parse
 MANIFEST   = ".raven/manifest.json"
 SKILLS_DIR = ".claude/skills"
 G,Y,R,B,W,N = '\033[0;32m','\033[1;33m','\033[0;31m','\033[0;34m','\033[1m','\033[0m'
+# Raven ships Ponytail as an opt-in mode (scripts/memory/vendor/ponytail, UPSTREAM.json "repo").
+# Installed as a skill it would load on every coding task and ignore `ponytail off`.
+PONYTAIL = ("dietrichgebert/ponytail", "ponytail")
+
+def is_bundled_ponytail(full_name):
+    # owner/repo, owner/repo/skill or owner/repo@skill; a bare repo means its own-named skill
+    repo, _, skill = full_name.strip().lower().partition("@")
+    parts = repo.strip("/").split("/")
+    return ("/".join(parts[:2]), skill or parts[-1]) == PONYTAIL
 
 def load_manifest():
     try:
@@ -136,6 +145,12 @@ def main():
 
     if args.install:
         fn = args.install
+        if is_bundled_ponytail(fn):
+            # ASCII only: a Windows cp1252 console cannot print the emoji used elsewhere here
+            print(f"\n{R}BLOCKED: {fn} is Ponytail, which Raven already bundles as Ponytail mode.{N}")
+            print(f"{Y}WARNING: as a skill it would load on every coding task and ignore `ponytail off`.{N}")
+            print(f"{Y}Turn it on with `ponytail on` (or lite, full, ultra) instead.{N}\n")
+            sys.exit(1)
         name = fn.split("/")[-1]
         src = "anthropic" if "anthropics" in fn else "community"
 
