@@ -1,6 +1,6 @@
 # Privacy Policy — Raven
 
-**Last updated: May 12, 2026**
+**Last updated: December 3, 2026**
 **Published by: Giggso Inc**
 
 ---
@@ -22,11 +22,13 @@ Data that stays on your machine or your own infrastructure:
 
 ## Third-Party Services
 
-Raven optionally calls two external services:
+Raven optionally calls these external services:
 
 **OpenAI API** — used for CVE deep-scan (`cve-check.py`). Only library names and version numbers are sent. No source code, no personal data. Requires you to provide your own OpenAI API key. Governed by [OpenAI's Privacy Policy](https://openai.com/privacy).
 
 **PyPI Safety DB** — used for CVE tier-1 checks. Sends library names and versions only. No authentication required.
+
+**skills.sh and GitHub** — used only when you run `/raven-search` (`skill-search.py`). A search sends your search words to skills.sh (run by Vercel) and to GitHub's search API. An install asks GitHub's API for the repo's file list and downloads the skill's files from raw.githubusercontent.com. No source code, no personal data, no key. Leave a source out of `skill_search.sources` in the manifest to stop calling it.
 
 ---
 

@@ -5,6 +5,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [Unreleased] — skills.sh in /raven-search
+
+- `/raven-search` also searches the skills.sh directory. Each result shows an ID that `--install` accepts, plus installs or stars. Duplicates are dropped, and a source that fails prints one line.
+- `--install owner/repo@skill` (or `owner/repo/skill`) finds the skill's folder in the repo and installs the whole folder. `owner/repo` still reads only the root SKILL.md.
+- The audit scans every text file in the folder and names the file for each finding. Binary files are flagged, not scanned.
+- Approval is typed in your own terminal. With no terminal (Claude's shell), the script stops after the preview with exit code 2 and never reads piped input. This replaces the crash at the yes/no prompt.
+- Any skill from dietrichgebert/ponytail is refused; Raven bundles Ponytail as `ponytail on`.
+- New optional manifest setting `skill_search.sources` (`anthropic`, `skills.sh`, `github`). No setting means all three.
+
 ## [6.0] — 2026-10-17 — Jev, local models, and the ask gate
 
 - Current version is 6.0. The README describes only this release.

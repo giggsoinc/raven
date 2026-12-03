@@ -576,6 +576,19 @@
         }
       }
     },
+    "skill_search": {
+      "type": "object",
+      "description": "Where /raven-search looks. Leave a source out to turn it off; no setting means all three.",
+      "properties": {
+        "_note": { "type": "string" },
+        "sources": {
+          "type": "array",
+          "items": { "enum": ["anthropic", "skills.sh", "github"] },
+          "uniqueItems": true
+        }
+      },
+      "additionalProperties": false
+    },
     "_layer": {
       "type": "string",
       "description": "Manifest layer \u2014 org (enterprise-wide) or project (per-repo)",

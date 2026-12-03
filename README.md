@@ -266,6 +266,8 @@ A stdio server, launched as `python3 ${CLAUDE_PLUGIN_ROOT}/mcp/server.py`. `CLAU
 
 `/andie`, `/andie-jr`, `/raven-init`, `/raven-debug`, `/raven-approve`, `/raven-harden`, `/raven-incident`, `/raven-scaffold`, `/raven-search`, `/raven-sync`, `/raven-registry-register`, `/raven-registry-sync`, `/run-costs`.
 
+`/raven-search` looks in Anthropic's skills, the [skills.sh](https://skills.sh) directory and GitHub, and installs `owner/repo@skill` with the skill's whole folder. It audits every file and installs only after you answer yes in your own terminal: the script never asks inside Claude's shell. Set `skill_search.sources` in the manifest to turn a source off.
+
 ### Guard agents (`agents/`)
 
 `architecture-guard`, `claude-mem`, `db-guard`, `guard-git-watch`, `manifest-checker`, `odoo-guard`, `salesforce-guard`, `skill-guard`, `stack-validator`, `style-enforcer`.
