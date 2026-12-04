@@ -3,7 +3,7 @@
 # Sources: built-in Anthropic list + skills.sh directory + GitHub repo search
 # Usage: skill-search.py --query "pdf" | --install "owner/repo@skill" | --list
 
-import argparse, json, sys, os, re, urllib.request, urllib.parse
+import argparse, json, sys, os, re, shutil, tempfile, uuid, urllib.request, urllib.parse
 
 MANIFEST   = ".raven/manifest.json"
 SKILLS_DIR = ".claude/skills"
@@ -21,15 +21,33 @@ def is_ponytail_skill(full_name):
     return "/".join(parts[:2]) == PONYTAIL_REPO
 
 def load_manifest():
-    try:
-        with open(MANIFEST) as f:
-            return json.load(f)
-    except:
+    """{} when there is no manifest. One that can't be read stops the script before anything is saved."""
+    if not os.path.exists(MANIFEST):
         return {}
+    try:
+        with open(MANIFEST, encoding="utf-8-sig") as f:  # -sig: a BOM (PowerShell 5.1 adds one) is fine
+            m = json.load(f)
+        if not isinstance(m, dict):
+            raise ValueError("the top level is not a JSON object")
+    except (OSError, ValueError) as e:
+        # ASCII only, like the Ponytail message: it may print before main() switches output to UTF-8
+        print(f"\n{R}ERROR: could not read {MANIFEST}: {e}{N}")
+        print("Nothing was changed. Fix the file and run this again.\n")
+        sys.exit(1)
+    return m
 
 def save_manifest(m):
-    with open(MANIFEST,'w') as f:
-        json.dump(m, f, indent=2)
+    # text as typed (no \u escapes); a new file replaces the old one only once it is fully written
+    tmp = MANIFEST + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(m, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, MANIFEST)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 def gh_fetch(url):
     # every network call goes through here
@@ -84,11 +102,23 @@ def search_skills_sh(query):
              "pop":f"{s.get('installs') or 0:,} installs","desc":""}
             for s in get_json(url).get("skills", []) if s.get("source") and s.get("skillId")][:8]
 
+def has_root_skill(owner, repo):
+    """True if the repo has a SKILL.md at its root. Downloads only that one file from
+    raw.githubusercontent.com (not counted against GitHub's API limit), keeps it in memory, saves nothing."""
+    try:
+        gh_fetch(raw_url(owner, repo, "SKILL.md"))
+        return True
+    except Exception:
+        return False
+
 def search_github(query):
-    q = urllib.parse.quote(f"{query} SKILL.md filename:SKILL.md")
+    # no filename: qualifier; repository search does not support it and returned nothing
+    q = urllib.parse.quote(f"{query} SKILL.md")
     data = get_json(f"https://api.github.com/search/repositories?q={q}&sort=stars&per_page=8")
+    # only repos that owner/repo can install: those with a SKILL.md at the root
     return [{"src":"github","id":i["full_name"],"pop":f"★{i['stargazers_count']:,}",
-             "desc":(i.get("description") or "")[:50]} for i in data.get("items",[])]
+             "desc":(i.get("description") or "")[:50]} for i in data.get("items",[])
+            if has_root_skill(*i["full_name"].split("/", 1))]
 
 FINDERS = {"anthropic": search_official, "skills.sh": search_skills_sh, "github": search_github}
 
@@ -172,7 +202,7 @@ def fetch_skill(ref):
     if skill:
         return skill, fetch_folder(owner, repo, skill)
     try:
-        return repo, {"SKILL.md": gh_fetch(f"https://raw.githubusercontent.com/{owner}/{repo}/main/SKILL.md")}
+        return repo, {"SKILL.md": gh_fetch(raw_url(owner, repo, "SKILL.md"))}  # HEAD: main, master or any default
     except Exception as e:
         if getattr(e, "code", None) == 404:
             raise LookupError(f"no SKILL.md at the root of {owner}/{repo}; "
@@ -238,24 +268,67 @@ def approved_in_terminal(ref, name):
     except EOFError:
         return False
 
-def install(name, files):
-    dest = os.path.join(SKILLS_DIR, name)
-    for rel, data in files.items():
-        path = os.path.join(dest, *rel.split("/"))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(data)
-    print(f"{G}✅ Installed {len(files)} file(s) → {dest}{N}")
+def installed_from(m, name):
+    """The ID a skill was installed from, as manifest skill_search.installed records it; None if not recorded."""
+    sk = m.get("skill_search")
+    done = sk.get("installed") if isinstance(sk, dict) else None
+    ref = done.get(name) if isinstance(done, dict) else None
+    return ref if isinstance(ref, str) else None
 
-def approve(name, source):
-    m = load_manifest()
-    bucket = "anthropic" if source=="anthropic" else "community"
-    approved = m.setdefault("approved_skills",{})
-    lst = approved.setdefault(bucket,[])
-    if name not in lst:
+def same_skill(a, b):
+    # anthropics/skills/pdf and anthropics/skills@pdf are the same skill
+    try:
+        return a is not None and ref_key(a) == ref_key(b)
+    except ValueError:
+        return False
+
+def record(m, name, ref, bucket):
+    """Lists the skill in approved_skills and notes where it came from. True if it was newly listed."""
+    lst = m.setdefault("approved_skills", {}).setdefault(bucket, [])
+    added = name not in lst
+    if added:
         lst.append(name)
+    if not isinstance(m.get("skill_search"), dict):
+        m["skill_search"] = {}
+    if not isinstance(m["skill_search"].get("installed"), dict):
+        m["skill_search"]["installed"] = {}
+    m["skill_search"]["installed"][name] = ref.strip()
+    return added
+
+def install(name, files, ref, bucket):
+    """Writes the skill folder and records it in the manifest as one step.
+    The files go to a temporary folder first; any failure removes it and leaves
+    the old folder and the manifest as they were. Returns True if newly listed."""
+    os.makedirs(SKILLS_DIR, exist_ok=True)
+    dest = os.path.join(SKILLS_DIR, name)
+    new = tempfile.mkdtemp(prefix=f".{name}.new-", dir=SKILLS_DIR)
+    old = None
+    try:
+        for rel, data in files.items():
+            path = os.path.join(new, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        m = load_manifest()  # read again: the file may have changed while the prompt waited
+        added = record(m, name, ref, bucket)
+        if os.path.exists(dest):  # an update: keep the old folder until the new one is in place
+            aside = os.path.join(SKILLS_DIR, f".{name}.old-{uuid.uuid4().hex[:8]}")
+            os.rename(dest, aside)
+            old = aside
+        os.rename(new, dest)
+        new = None
         save_manifest(m)
-        print(f"{G}✅ {name} added to manifest.approved_skills.{bucket}{N}")
+    except BaseException:
+        shutil.rmtree(new or dest, ignore_errors=True)  # the half-written or just-moved new folder
+        if old:
+            try:
+                os.rename(old, dest)
+            except OSError:
+                print(f"{R}Could not put the old folder back; it is at {old}{N}")
+        raise
+    if old:
+        shutil.rmtree(old, ignore_errors=True)
+    return added
 
 def main():
     for stream in (sys.stdout, sys.stderr):  # a cp1252 pipe cannot print the symbols used here
@@ -298,12 +371,30 @@ def main():
             print(f"{Y}Turn Ponytail on with `ponytail on` (or lite, full, ultra) instead.{N}\n")
             sys.exit(1)
 
+        # checked before anything is fetched or written
+        if not os.path.isfile(MANIFEST):
+            print(f"\n{R}❌ {MANIFEST} not found. Run Raven setup first.{N}\n"); sys.exit(1)
+        m = load_manifest()  # stops here if the file can't be read
+        try:
+            owner, repo, skill = parse_ref(fn)
+        except ValueError as e:
+            print(f"{R}❌ Could not fetch {fn}: {e}{N}"); sys.exit(1)
+        name = skill or repo
+        dest = os.path.join(SKILLS_DIR, name)
+        before = installed_from(m, name)
+        update = os.path.exists(dest)
+        if update and not same_skill(before, fn):
+            where = f"from {before}" if before else "and Raven has no record of where it came from"
+            print(f"\n{R}❌ {name} is already installed {where}; remove it first.{N}")
+            print(f"To install {fn} instead, delete {dest} and run this again.\n")
+            sys.exit(1)
+
         print(f"\n{W}Fetching + auditing: {fn}{N}\n")
         try:
             name, files = fetch_skill(fn)
         except Exception as e:
             print(f"{R}❌ Could not fetch {fn}: {why(e)}{N}"); sys.exit(1)
-        src = "anthropic" if parse_ref(fn)[0].lower() == "anthropics" else "community"
+        bucket = "anthropic" if owner.lower() == "anthropics" else "community"
 
         blocked, warns = audit(files)
         [print(f"  {w}") for w in warns] if warns else print(f"  {G}✅ No issues{N}")
@@ -316,11 +407,18 @@ def main():
         if blocked:
             print(f"\n{R}❌ BLOCKED — security audit failed. Not installed.{N}"); sys.exit(1)
 
+        if update:
+            print(f"\n{Y}Update: this replaces {dest} (installed from {before}).{N}")
         if not approved_in_terminal(fn, name):
             print(f"{Y}Cancelled.{N}"); return
 
-        install(name, files)
-        approve(name, src)
+        try:
+            added = install(name, files, fn, bucket)
+        except Exception as e:
+            print(f"{R}❌ Install failed, nothing was changed: {why(e)}{N}"); sys.exit(1)
+        print(f"{G}✅ {'Updated' if update else 'Installed'} {len(files)} file(s) → {dest}{N}")
+        if added:
+            print(f"{G}✅ {name} added to manifest.approved_skills.{bucket}{N}")
         print(f"\n{G}Restart Claude Code to load '{name}'.{N}\n")
 
 if __name__ == "__main__":

@@ -153,10 +153,20 @@ class TestSearch(Base):
                 {"source": "acme/kit", "skillId": "foo", "installs": 1234},
                 {"source": "", "skillId": "broken"},
             ]},
-            GH_SEARCH: {"items": [{"full_name": "acme/pdfkit", "stargazers_count": 42, "description": "PDF repo"}]},
+            GH_SEARCH: {"items": [{"full_name": "acme/pdfkit", "stargazers_count": 42, "description": "PDF repo"},
+                                  {"full_name": "acme/pdfnotes", "stargazers_count": 7, "description": "no skill"}]},
+            RAW.format("acme/pdfkit", "SKILL.md"): b"# PDF kit\n",  # acme/pdfnotes has none: a 404
         }
         prefix.update(over)
         return self.web(FakeWeb(prefix=prefix))
+
+    def test_github_keeps_only_repos_with_root_skill_md(self):
+        web = self.fake(**{SKILLS_SH: {"skills": []}})
+        rows, _ = self.ss.search("pdf")
+        self.assertEqual([r["id"] for r in rows if r["src"] == "github"], ["acme/pdfkit"])
+        query = next(u for u in web.calls if u.startswith(GH_SEARCH))
+        self.assertNotIn("filename", query)  # repository search does not support it
+        self.assertIn(RAW.format("acme/pdfnotes", "SKILL.md"), web.calls)  # checked by raw download, at HEAD
 
     def test_three_sources_in_order_without_duplicates(self):
         self.fake()
@@ -218,8 +228,9 @@ class TestFetch(Base):
         with self.assertRaises(LookupError):
             self.ss.fetch_skill("acme/kit@nope")
 
-    def test_bare_repo_reads_root_skill_md(self):
-        self.web(FakeWeb({"https://raw.githubusercontent.com/acme/solo/main/SKILL.md": b"# Solo\n"}))
+    def test_bare_repo_reads_root_skill_md_at_head(self):
+        # HEAD, not main: repos whose default branch is master install too
+        self.web(FakeWeb({RAW.format("acme/solo", "SKILL.md"): b"# Solo\n"}))
         self.assertEqual(self.ss.fetch_skill("acme/solo"), ("solo", {"SKILL.md": b"# Solo\n"}))
 
     def test_bare_repo_without_root_skill_md_suggests_at_form(self):
@@ -256,18 +267,30 @@ class TestAudit(Base):
         self.assertEqual(self.ss.audit({"SKILL.md": b"# ok\n", "ref.md": b"notes\n"}), (False, []))
 
 
-class TestTerminalApproval(Base):
+class Installs(Base):
+    """A set-up project (a manifest exists) and acme/kit on the fake web."""
+
     def setUp(self):
         super().setUp()
+        self.manifest.write_text("{}")
         self.web(FakeWeb(KIT))
 
-    def install(self, terminal, answer=None):
+    def install(self, terminal, answer=None, ref="acme/kit@foo"):
         reply = mock.Mock(return_value=answer) if answer is not None else mock.Mock(side_effect=AssertionError("read input"))
         with mock.patch.object(self.ss, "stdin_is_terminal", return_value=terminal), \
                 mock.patch("builtins.input", reply):
-            code, out = self.run_main("--install", "acme/kit@foo")
+            code, out = self.run_main("--install", ref)
         return code, out, reply
 
+    def manifest_json(self):
+        return json.loads(self.manifest.read_text(encoding="utf-8"))
+
+    def folder(self, name="foo"):
+        return sorted(str(p.relative_to(self.skills / name)).replace("\\", "/")
+                      for p in (self.skills / name).rglob("*") if p.is_file())
+
+
+class TestTerminalApproval(Installs):
     def test_no_terminal_stops_without_reading_input(self):
         code, out, reply = self.install(terminal=False)
         self.assertEqual(code, 2)
@@ -275,14 +298,16 @@ class TestTerminalApproval(Base):
         self.assertIn('--install "acme/kit@foo"', out)
         reply.assert_not_called()
         self.assertFalse(self.skills.exists())
-        self.assertFalse(self.manifest.exists())
+        self.assertEqual(self.manifest.read_text(), "{}")
 
     def test_yes_in_terminal_installs_whole_folder(self):
         code, out, _ = self.install(terminal=True, answer="yes")
         self.assertEqual(code, 0)
         self.assertEqual((self.skills / "foo" / "scripts" / "run.py").read_bytes(), b"print('hi')\n")
         self.assertTrue((self.skills / "foo" / "SKILL.md").exists())
-        self.assertEqual(json.loads(self.manifest.read_text())["approved_skills"]["community"], ["foo"])
+        self.assertEqual(self.manifest_json()["approved_skills"]["community"], ["foo"])
+        self.assertEqual(self.manifest_json()["skill_search"]["installed"], {"foo": "acme/kit@foo"})
+        self.assertEqual(os.listdir(self.skills), ["foo"])  # no temporary folder left
 
     def test_no_in_terminal_cancels(self):
         code, out, _ = self.install(terminal=True, answer="no")
@@ -303,6 +328,95 @@ class TestTerminalApproval(Base):
             self.assertFalse(self.ss.stdin_is_terminal())
         with open(os.devnull) as null, mock.patch.object(sys, "stdin", null):
             self.assertFalse(self.ss.stdin_is_terminal())  # Windows reports NUL as a tty
+
+
+class TestManifest(Base):
+    def test_missing_means_empty(self):
+        self.assertEqual(self.ss.load_manifest(), {})
+
+    def test_bom_is_accepted(self):
+        self.manifest.write_bytes(b"\xef\xbb\xbf" + json.dumps({"project": "x"}).encode())
+        self.assertEqual(self.ss.load_manifest(), {"project": "x"})
+
+    def test_unreadable_stops_and_saves_nothing(self):
+        self.web(mock.Mock(side_effect=AssertionError("fetched")))
+        for broken in (b"{ not json", b"[1, 2]", b"\xff\xfe{}"):
+            with self.subTest(broken=broken):
+                self.manifest.write_bytes(broken)
+                for args in (("--list",), ("--install", "acme/kit@foo")):
+                    code, out = self.run_main(*args)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"could not read {self.manifest}", out)
+                    self.assertEqual(self.manifest.read_bytes(), broken)
+                self.assertFalse(self.skills.exists())
+
+    def test_text_is_saved_as_typed(self):
+        self.manifest.write_bytes(json.dumps({"project": "café — test"}, ensure_ascii=False).encode("utf-8"))
+        self.ss.save_manifest(self.ss.load_manifest())
+        self.assertIn("café — test".encode("utf-8"), self.manifest.read_bytes())  # not \u escapes or Ã©
+        self.assertFalse(Path(str(self.manifest) + ".tmp").exists())
+
+
+class TestSetUpFirst(Base):
+    def test_no_manifest_stops_before_anything(self):
+        self.web(mock.Mock(side_effect=AssertionError("fetched")))
+        code, out = self.run_main("--install", "acme/kit@foo")
+        self.assertEqual(code, 1)
+        self.assertIn("Run Raven setup first", out)
+        self.assertFalse(self.skills.exists())
+        self.assertFalse(self.manifest.exists())
+
+
+class TestSameName(Installs):
+    def test_same_source_updates_whole_folder(self):
+        self.install(terminal=True, answer="yes")
+        self.web(FakeWeb({  # the new version dropped scripts/run.py
+            TREE.format("acme/kit"): _tree("skills/foo/SKILL.md"),
+            RAW.format("acme/kit", "skills/foo/SKILL.md"): b"---\nname: foo\n---\n# Foo v2\n",
+        }))
+        code, out, _ = self.install(terminal=True, answer="yes", ref="acme/kit/foo")  # same skill, other form
+        self.assertEqual(code, 0)
+        self.assertIn("Update: this replaces", out)
+        self.assertIn("Updated 1 file(s)", out)
+        self.assertEqual(self.folder(), ["SKILL.md"])
+        self.assertIn(b"Foo v2", (self.skills / "foo" / "SKILL.md").read_bytes())
+        self.assertEqual(self.manifest_json()["approved_skills"]["community"], ["foo"])
+        self.assertEqual(os.listdir(self.skills), ["foo"])
+
+    def test_other_source_is_refused_before_fetching(self):
+        (self.skills / "foo").mkdir(parents=True)
+        (self.skills / "foo" / "SKILL.md").write_bytes(b"theirs")
+        self.manifest.write_text(json.dumps({"skill_search": {"installed": {"foo": "other/repo@foo"}}}))
+        self.web(mock.Mock(side_effect=AssertionError("fetched")))
+        code, out, _ = self.install(terminal=True)
+        self.assertEqual(code, 1)
+        self.assertIn("foo is already installed from other/repo@foo; remove it first", out)
+        self.assertEqual((self.skills / "foo" / "SKILL.md").read_bytes(), b"theirs")
+
+    def test_unrecorded_folder_is_refused(self):
+        (self.skills / "foo").mkdir(parents=True)
+        self.web(mock.Mock(side_effect=AssertionError("fetched")))
+        code, out, _ = self.install(terminal=True)
+        self.assertEqual(code, 1)
+        self.assertIn("no record of where it came from; remove it first", out)
+
+    def test_failed_install_leaves_nothing(self):
+        with mock.patch.object(self.ss, "save_manifest", side_effect=OSError("disk full")):
+            code, out, _ = self.install(terminal=True, answer="yes")
+        self.assertEqual(code, 1)
+        self.assertIn("Install failed, nothing was changed: disk full", out)
+        self.assertEqual(os.listdir(self.skills), [])  # no half folder, no temporary folder
+        self.assertEqual(self.manifest.read_text(), "{}")
+
+    def test_failed_update_keeps_old_folder(self):
+        self.install(terminal=True, answer="yes")
+        saved = self.manifest.read_bytes()
+        with mock.patch.object(self.ss, "save_manifest", side_effect=OSError("disk full")):
+            code, _, _ = self.install(terminal=True, answer="yes")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.folder(), ["SKILL.md", "scripts/run.py"])
+        self.assertEqual(os.listdir(self.skills), ["foo"])
+        self.assertEqual(self.manifest.read_bytes(), saved)
 
 
 if __name__ == "__main__":
