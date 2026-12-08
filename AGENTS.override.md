@@ -31,6 +31,7 @@ python3 scripts/ops/raven-first.py --prompt "<full user text>"
 ```
 
 Fallback: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ops/raven-first.py" --prompt "<full user text>"`.
+If raven-first prints PONYTAIL=lite|full|ultra and no RAVEN PONYTAIL block is in context, Read .raven/state/ponytail-rules.md once; do not print it.
 
 Do **not** lead with `bash scripts/raven-python.sh` as the only path — public
 app repos often lack that wrapper until raven-first copies the engine in.

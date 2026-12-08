@@ -114,10 +114,14 @@ def main(argv: list[str] | None = None) -> int:
     boot = target / "scripts" / "memory" / "ide-boot.py"
     router = target / "scripts" / "routing" / "model-router.py"
     cost = target / "scripts" / "session" / "cost_calc.py"
+    pony = target / "scripts" / "memory" / "ponytail_mode.py"  # opt-in, silent when off
     if "--boot" in args:
         return _run(target, boot, ["--no-open"] if "--open" not in args else ["--open"])
     if "--session-start" in args:
-        return _run(target, router, ["--session-start"])
+        rc = _run(target, router, ["--session-start"])
+        if pony.is_file():
+            _run(target, pony, ["--status"])
+        return rc
     hook = target / "scripts" / "memory" / "memory-card-hook.py"
     if "--end" in args:
         _run(target, hook, ["--event", "exit"])
@@ -130,7 +134,10 @@ def main(argv: list[str] | None = None) -> int:
         if ask_class.is_file():
             _run(target, ask_class, ["--prompt", prompt])
         _run(target, hook, ["--event", "turn"])
-        return _run(target, router, ["--prompt", prompt])
+        rc = _run(target, router, ["--prompt", prompt])
+        if pony.is_file():
+            _run(target, pony, ["--prompt", prompt])
+        return rc
     print(
         "usage: raven-first.py --prompt TEXT | --session-start | --boot | --end",
         file=sys.stderr,
