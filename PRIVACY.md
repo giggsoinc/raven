@@ -1,6 +1,6 @@
 # Privacy Policy — Raven
 
-**Last updated: May 12, 2026**
+**Last updated: December 3, 2026**
 **Published by: Giggso Inc**
 
 ---
@@ -22,11 +22,13 @@ Data that stays on your machine or your own infrastructure:
 
 ## Third-Party Services
 
-Raven optionally calls two external services:
+Raven optionally calls these external services:
 
 **OpenAI API** — used for CVE deep-scan (`cve-check.py`). Only library names and version numbers are sent. No source code, no personal data. Requires you to provide your own OpenAI API key. Governed by [OpenAI's Privacy Policy](https://openai.com/privacy).
 
 **PyPI Safety DB** — used for CVE tier-1 checks. Sends library names and versions only. No authentication required.
+
+**skills.sh and GitHub** — used only when you run `/raven-search` (`skill-search.py`). A search sends your search words to skills.sh (run by Vercel) and to GitHub's search API, then downloads each GitHub result's root SKILL.md from raw.githubusercontent.com to check that it is a skill (kept in memory, not saved). An install always downloads from GitHub, whichever source the skill was found in. For `owner/repo@skill`, `owner/repo/skill` and Anthropic's built-in skills, it asks GitHub's API for the repo's file list, then downloads the skill's files from raw.githubusercontent.com; if no folder is named after the skill, it may read up to 50 SKILL.md files in the repo to find it. For `owner/repo`, it downloads only the root SKILL.md, with no API call. No source code, no personal data, no key. Leaving a source out of `skill_search.sources` in the manifest stops searches from calling it; it does not affect installs.
 
 ---
 

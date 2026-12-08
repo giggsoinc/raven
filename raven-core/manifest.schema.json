@@ -605,6 +605,24 @@
         }
       }
     },
+    "skill_search": {
+      "type": "object",
+      "description": "/raven-search settings. sources: where it looks (leave one out to turn it off; no setting means all three). installed: where each installed skill came from.",
+      "properties": {
+        "_note": { "type": "string" },
+        "sources": {
+          "type": "array",
+          "items": { "enum": ["anthropic", "skills.sh", "github"] },
+          "uniqueItems": true
+        },
+        "installed": {
+          "type": "object",
+          "description": "Skill folder name -> the ID it was installed from. Written by /raven-search, which uses it to tell an update from a different skill with the same name.",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
     "_layer": {
       "type": "string",
       "description": "Manifest layer \u2014 org (enterprise-wide) or project (per-repo)",

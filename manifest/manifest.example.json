@@ -125,6 +125,10 @@
     ],
     "community": []
   },
+  "skill_search": {
+    "_note": "Where /raven-search looks. Leave a source out to turn it off; no setting means all three.",
+    "sources": ["anthropic", "skills.sh", "github"]
+  },
   "allowed_tools": {
     "_note": "Controls which MCPs, APIs, and external tools Claude can use.",
     "default_policy": "warn",

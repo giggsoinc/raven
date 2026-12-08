@@ -5,6 +5,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ---
 
+## [Unreleased] — skills.sh in /raven-search
+
+- `/raven-search` also searches the skills.sh directory. Each result shows an ID that `--install` accepts, plus installs or stars. Duplicates are dropped, and a source that fails prints one line.
+- `--install owner/repo@skill` (or `owner/repo/skill`) finds the skill's folder in the repo and installs the whole folder. `owner/repo` still reads only the root SKILL.md.
+- The audit scans every text file in the folder and names the file for each finding. Binary files are flagged, not scanned.
+- Approval is typed in your own terminal. With no terminal (Claude's shell), the script stops after the preview with exit code 2 and never reads piped input. This replaces the crash at the yes/no prompt.
+- Any skill from dietrichgebert/ponytail is refused; Raven bundles Ponytail as `ponytail on`.
+- New optional manifest setting `skill_search.sources` (`anthropic`, `skills.sh`, `github`). No setting means all three.
+- Installing a skill whose name is already in `.claude/skills/` is an update when it comes from the same source (the whole folder is replaced), and is refused when it comes from another source or one Raven has no record of. The source of each install is recorded in `skill_search.installed`.
+- An install is all or nothing: the files go to a temporary folder and move into place together with the manifest update. If either fails, the old folder and the manifest stay as they were.
+- `--install` stops with "Run Raven setup first." when `.raven/manifest.json` is missing, instead of copying the skill and then crashing.
+- A manifest saved with a BOM is read. One that can't be read stops the script with the file name and the reason, instead of being treated as empty and overwritten. Non-ASCII text is saved as typed.
+- GitHub search returns results: the unsupported `filename:SKILL.md` qualifier is gone, and only repos with a SKILL.md at the root are shown. `owner/repo` installs read the repo's default branch instead of `main`.
+
 ## [6.0] — 2026-10-17 — Jev, local models, and the ask gate
 
 - Current version is 6.0. The README describes only this release.

@@ -83,6 +83,7 @@ manifest = {
     "anthropic": ["debug","batch","review","security-review","init"],
     "community": []
   },
+  "skill_search": {"sources": ["anthropic","skills.sh","github"]},
   "project_rules": {
     "forbidden_frameworks":      [],
     "forbidden_file_extensions": [],
