@@ -28,7 +28,7 @@ Raven optionally calls these external services:
 
 **PyPI Safety DB** — used for CVE tier-1 checks. Sends library names and versions only. No authentication required.
 
-**skills.sh and GitHub** — used only when you run `/raven-search` (`skill-search.py`). A search sends your search words to skills.sh (run by Vercel) and to GitHub's search API, then downloads each GitHub result's root SKILL.md from raw.githubusercontent.com to check that it is a skill (kept in memory, not saved). An install asks GitHub's API for the repo's file list and downloads the skill's files from raw.githubusercontent.com. No source code, no personal data, no key. Leave a source out of `skill_search.sources` in the manifest to stop calling it.
+**skills.sh and GitHub** — used only when you run `/raven-search` (`skill-search.py`). A search sends your search words to skills.sh (run by Vercel) and to GitHub's search API, then downloads each GitHub result's root SKILL.md from raw.githubusercontent.com to check that it is a skill (kept in memory, not saved). An install always downloads from GitHub, whichever source the skill was found in. For `owner/repo@skill`, `owner/repo/skill` and Anthropic's built-in skills, it asks GitHub's API for the repo's file list, then downloads the skill's files from raw.githubusercontent.com; if no folder is named after the skill, it may read up to 50 SKILL.md files in the repo to find it. For `owner/repo`, it downloads only the root SKILL.md, with no API call. No source code, no personal data, no key. Leaving a source out of `skill_search.sources` in the manifest stops searches from calling it; it does not affect installs.
 
 ---
 
